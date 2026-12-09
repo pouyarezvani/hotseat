@@ -69,8 +69,43 @@ export async function stopMenuBar(): Promise<void> {
 	}
 }
 
+/** What a login gives the app, and the settings Hotseat itself reads. */
+const KEPT_FOR_APP = new Set([
+	'HOME',
+	'USER',
+	'LOGNAME',
+	'SHELL',
+	'PATH',
+	'TMPDIR',
+	'LANG',
+	'LC_ALL',
+	'LC_CTYPE',
+	'__CF_USER_TEXT_ENCODING',
+	'CLAUDE_CONFIG_DIR',
+	'CODEX_HOME',
+	'GROK_HOME',
+]);
+
+/**
+ * The environment the app is opened with. `open` hands its own environment to
+ * the app, so everything else, such as the variables an agent host uses to
+ * find and stop what its session started, is left behind.
+ */
+function appEnvironment(env: Record<string, string | undefined>): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(env).filter(
+			(entry): entry is [string, string] =>
+				entry[1] !== undefined && (KEPT_FOR_APP.has(entry[0]) || entry[0].startsWith('HOTSEAT_')),
+		),
+	);
+}
+
 export async function startMenuBar(app: string): Promise<void> {
-	const proc = Bun.spawn(['open', '-a', app], { stdout: 'ignore', stderr: 'pipe' });
+	const proc = Bun.spawn(['open', '-a', app], {
+		env: appEnvironment(process.env),
+		stdout: 'ignore',
+		stderr: 'pipe',
+	});
 	const [stderr, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
 	if (code !== 0) throw new Error(stderr.trim() || `could not open ${app}`);
 }

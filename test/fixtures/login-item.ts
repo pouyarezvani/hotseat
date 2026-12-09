@@ -3,6 +3,7 @@ import {
 	isRunning,
 	loginItemStatus,
 	removeLoginItem,
+	startMenuBar,
 	stopMenuBar,
 } from '../../src/core/menubar.ts';
 
@@ -17,6 +18,7 @@ const steps: Record<string, () => Promise<unknown>> = {
 	status: () => loginItemStatus(app, options),
 	running: () => isRunning(),
 	stop: () => stopMenuBar(),
+	start: () => startMenuBar(app),
 };
 const result = await (steps[step ?? ''] ?? steps.status)?.();
 console.log(JSON.stringify(result ?? null));

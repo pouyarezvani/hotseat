@@ -41,11 +41,12 @@ async function fakeApp(): Promise<void> {
 async function run(
 	step: string,
 	within?: number,
+	env: Record<string, string> = {},
 ): Promise<{ result: unknown; code: number; stderr: string }> {
 	const child = Bun.spawn(
 		[process.execPath, fixture, step, app, ...(within ? [String(within)] : [])],
 		{
-			env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` },
+			env: { ...env, HOME: home, PATH: `${bin}:/usr/bin:/bin` },
 			stdout: 'pipe',
 			stderr: 'pipe',
 		},
@@ -87,6 +88,7 @@ beforeEach(async () => {
 	);
 	await script(join(bin, 'pgrep'), `echo "pgrep $*" >> ${calls}\nexit 1`);
 	await script(join(bin, 'pkill'), `echo "pkill $*" >> ${calls}`);
+	await script(join(bin, 'open'), `echo "open $*" >> ${calls}\nenv > ${join(root, 'open-env')}`);
 	await fakeApp();
 });
 
@@ -240,6 +242,43 @@ describe('finding the running menu bar app', () => {
 			unrelated.kill();
 			ours.kill();
 		}
+	});
+});
+
+describe('starting the menu bar app now', () => {
+	test('it is opened without the agent session it was started from, so that session ending cannot take it down', async () => {
+		const { code } = await run('start', undefined, {
+			T3CODE_CLAUDE_CLI: 'cli-1',
+			T3CODE_THREAD_ID: 'thread-1',
+			CLAUDECODE: '1',
+			CLAUDE_CODE_SESSION_ID: 'session-1',
+			CODEX_THREAD_ID: 'codex-1',
+			HOTSEAT_HOME: '/Users/me/.hotseat-dev',
+			CLAUDE_CONFIG_DIR: '/Users/me/.claude-work',
+			LANG: 'en_US.UTF-8',
+		});
+		expect(code).toBe(0);
+		expect(await recorded()).toEqual([`open -a ${app}`]);
+		const seen = Object.fromEntries(
+			(await Bun.file(join(root, 'open-env')).text())
+				.split('\n')
+				.filter((line) => line.includes('='))
+				.map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
+		);
+		for (const name of [
+			'T3CODE_CLAUDE_CLI',
+			'T3CODE_THREAD_ID',
+			'CLAUDECODE',
+			'CLAUDE_CODE_SESSION_ID',
+			'CODEX_THREAD_ID',
+		]) {
+			expect(seen[name]).toBeUndefined();
+		}
+		expect(seen.HOME).toBe(home);
+		expect(seen.PATH).toBe(`${bin}:/usr/bin:/bin`);
+		expect(seen.LANG).toBe('en_US.UTF-8');
+		expect(seen.HOTSEAT_HOME).toBe('/Users/me/.hotseat-dev');
+		expect(seen.CLAUDE_CONFIG_DIR).toBe('/Users/me/.claude-work');
 	});
 });
 

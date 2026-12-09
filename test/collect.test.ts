@@ -2,7 +2,13 @@ import { describe, expect, test } from 'bun:test';
 import { chmod, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ACTIVE_CALM_MS, CANDIDATE_MS, collectState, plainError } from '../src/core/collect.ts';
+import {
+	ACTIVE_CALM_MS,
+	CANDIDATE_MS,
+	collectState,
+	PLAN_RECHECK_MS,
+	plainError,
+} from '../src/core/collect.ts';
 import { publishState, saveInstalled, signInAgain } from '../src/core/enroll.ts';
 import { ServiceError } from '../src/core/errors.ts';
 import { acquireLock } from '../src/core/fs.ts';
@@ -1875,6 +1881,118 @@ describe('when the agent has cleared the login in use', () => {
 			const result = await activate('claude', a.id, { providers, now: T, manual: true });
 			expect(result.alreadyActive).toBe(false);
 			expect(tokenOf(providers.claude.installed ?? {})).toBe('A');
+		});
+	});
+});
+
+describe('the plan of the login in use', () => {
+	function planOf(state: Awaited<ReturnType<typeof collectState>>, id: string): string | undefined {
+		return state.providers.claude.accounts.find((account) => account.id === id)?.plan;
+	}
+
+	test('a plan changed on the service shows after a refresh, and is kept with the account', async () => {
+		await withHome(async () => {
+			const { providers, a } = await world();
+			expect(planOf(await collectState({ providers, now: T }), a.id)).toBe('max');
+			providers.claude.identities.set('A', { email: 'a@example.com', plan: 'max_20x' });
+			expect(planOf(await collectState({ providers, now: T + 30_000 }), a.id)).toBe('max');
+			expect(providers.claude.calls.identify).toBe(1);
+			const state = await collectState({ providers, now: T + 61_000, force: true });
+			expect(planOf(state, a.id)).toBe('max_20x');
+			expect(providers.claude.calls.identify).toBe(2);
+			expect((await loadRegistry()).accounts.find((x) => x.id === a.id)?.plan).toBe('max_20x');
+		});
+	});
+
+	test('is asked again on its own once the last answer is an hour old, not before', async () => {
+		await withHome(async () => {
+			const { providers, a } = await world();
+			await collectState({ providers, now: T });
+			providers.claude.identities.set('A', { email: 'a@example.com', plan: 'max_20x' });
+			const early = await collectState({ providers, now: T + PLAN_RECHECK_MS - 1 });
+			expect(planOf(early, a.id)).toBe('max');
+			expect(providers.claude.calls.identify).toBe(1);
+			const due = await collectState({ providers, now: T + PLAN_RECHECK_MS });
+			expect(planOf(due, a.id)).toBe('max_20x');
+			expect(providers.claude.calls.identify).toBe(2);
+		});
+	});
+
+	test('a recheck the service does not answer keeps what was known and waits its turn', async () => {
+		await withHome(async () => {
+			const { providers, a } = await world();
+			providers.claude.identities.set('A', {
+				email: 'a@example.com',
+				plan: 'max',
+				accountId: 'acc-a',
+			});
+			await collectState({ providers, now: T });
+			providers.claude.identifyFails = true;
+			const at = T + PLAN_RECHECK_MS;
+			providers.claude.local = {
+				accountId: 'acc-a',
+				fetchedAtMs: at + 1_000,
+				windows: [
+					{
+						key: 'five_hour',
+						label: '5h',
+						percent: 77,
+						resetsAt: new Date(at + 3_600_000).toISOString(),
+					},
+				],
+			};
+			const state = await collectState({ providers, now: at });
+			expect(providers.claude.calls.identify).toBe(2);
+			expect(state.providers.claude.activeAccountId).toBe(a.id);
+			expect(planOf(state, a.id)).toBe('max');
+			const usage = state.providers.claude.accounts.find((x) => x.id === a.id)?.usage;
+			expect(usage?.windows[0]?.percent).toBe(77);
+			await collectState({ providers, now: at + 10_000 });
+			expect(providers.claude.calls.identify).toBe(2);
+		});
+	});
+
+	test('a plan only remembered, not asked just now, never replaces the one saved with the account', async () => {
+		await withHome(async () => {
+			const { providers, a } = await world();
+			await collectState({ providers, now: T });
+			await updateRegistry((registry) => {
+				const record = registry.accounts.find((x) => x.id === a.id);
+				if (record) record.plan = 'team';
+			});
+			const state = await collectState({ providers, now: T + 10_000 });
+			expect(planOf(state, a.id)).toBe('team');
+			expect((await loadRegistry()).accounts.find((x) => x.id === a.id)?.plan).toBe('team');
+		});
+	});
+
+	test('an answer kept by an earlier hotseat, which never rechecked it, is asked again once', async () => {
+		await withHome(async (home) => {
+			const { providers, a } = await world();
+			await updateRegistry((registry) => {
+				const record = registry.accounts.find((x) => x.id === a.id);
+				if (record) record.plan = 'pro';
+			});
+			await Bun.write(
+				join(home, 'usage.json'),
+				JSON.stringify({
+					version: 2,
+					entries: {},
+					identities: {
+						claude: {
+							fingerprint: fingerprint(cred('A')),
+							email: 'a@example.com',
+							asked: true,
+							plan: 'pro',
+						},
+					},
+				}),
+			);
+			const state = await collectState({ providers, now: T });
+			expect(providers.claude.calls.identify).toBe(1);
+			expect(planOf(state, a.id)).toBe('max');
+			await collectState({ providers, now: T + 10_000 });
+			expect(providers.claude.calls.identify).toBe(1);
 		});
 	});
 });

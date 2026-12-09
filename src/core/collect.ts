@@ -5,7 +5,7 @@ import { GrokProvider } from '../providers/grok/index.ts';
 import { classify, ServiceError } from './errors.ts';
 import { acquireLock, readJsonLoose, writeJsonAtomic } from './fs.ts';
 import { hotseatHome, usageCachePath } from './paths.ts';
-import { accountsFor, loadRegistry } from './registry.ts';
+import { accountsFor, loadRegistry, updateRegistry } from './registry.ts';
 import { RenewalFailed, renewInstalled, renewSaved, replaceEnded } from './renew.ts';
 import {
 	loadSent,
@@ -54,6 +54,12 @@ export const REREAD_FLOOR_MS = 60_000;
 export const ACTIVE_URGENT_MS = 60_000;
 export const ACTIVE_CALM_MS = 180_000;
 export const CANDIDATE_MS = 300_000;
+/**
+ * How long the service's word on whose login is in use, and on what plan, is
+ * trusted before it is asked again. A plan can change with the login left as
+ * it was, and an explicit refresh asks again once past the reread floor.
+ */
+export const PLAN_RECHECK_MS = 3_600_000;
 /** Within this many points of the threshold the account in use is read urgently. */
 export const URGENT_BAND_PERCENT = 15;
 
@@ -308,6 +314,8 @@ interface LiveIdentity {
 	accountId?: string;
 	/** This answer came from asking the service, so it is as complete as it gets. */
 	asked?: true;
+	/** When the service was last asked again about this login, answered or not. */
+	checkedAt?: number;
 }
 
 interface UsageCache {
@@ -541,30 +549,42 @@ export async function forgetReading(accountId: string): Promise<void> {
 	}
 }
 
+/** Whose login is installed, and whether the service said so just now. */
+export type LiveAnswer = Identity & { fresh?: true };
+
 /**
  * Whose login is installed. Asking the service costs a request, so the answer
- * is kept until the credential changes. When the service cannot be reached,
- * the vault copy of the account hotseat last installed is compared instead:
- * an identical credential is that account, with no request at all.
+ * is kept until the credential changes, or for `recheckAfterMs` when given:
+ * a plan can change while the login stays the same. When the service cannot
+ * be reached, the vault copy of the account hotseat last installed is
+ * compared instead: an identical credential is that account, with no request
+ * at all.
  */
 export async function liveIdentity(
 	provider: Provider,
 	installed: Credential,
 	registry: Registry,
 	cache?: UsageCache,
-): Promise<Identity | undefined> {
+	options: { now?: number; recheckAfterMs?: number } = {},
+): Promise<LiveAnswer | undefined> {
 	const print = fingerprint(installed);
+	const now = options.now ?? Date.now();
 	const remembered = cache?.identities[provider.id];
+	const same =
+		remembered !== undefined && remembered.fingerprint === print ? remembered : undefined;
+	const known = (entry: LiveIdentity): Identity => ({
+		email: entry.email,
+		...(entry.plan ? { plan: entry.plan } : {}),
+		...(entry.accountId ? { accountId: entry.accountId } : {}),
+	});
 	// An answer an older hotseat remembered, before it knew to keep the account
 	// id, is asked for once more: that id is how the agent's own reading is
-	// matched to the account. An answer this version asked for is never re-asked.
-	if (remembered && remembered.fingerprint === print && remembered.asked) {
-		return {
-			email: remembered.email,
-			...(remembered.plan ? { plan: remembered.plan } : {}),
-			...(remembered.accountId ? { accountId: remembered.accountId } : {}),
-		};
-	}
+	// matched to the account. An answer this version asked for is asked again
+	// only once it is older than `recheckAfterMs`.
+	const due =
+		options.recheckAfterMs !== undefined &&
+		now - (same?.checkedAt ?? Number.NEGATIVE_INFINITY) >= options.recheckAfterMs;
+	if (same?.asked && !due) return known(same);
 	const asked = await provider.identify(installed).catch(() => undefined);
 	if (asked) {
 		if (cache) {
@@ -572,14 +592,19 @@ export async function liveIdentity(
 				fingerprint: print,
 				email: asked.email,
 				asked: true,
+				checkedAt: now,
 				...(asked.plan ? { plan: asked.plan } : {}),
 				...(asked.accountId ? { accountId: asked.accountId } : {}),
 			};
 		}
-		return asked;
+		return { ...asked, fresh: true };
 	}
-	if (remembered && remembered.fingerprint === print) {
-		return { email: remembered.email, ...(remembered.plan ? { plan: remembered.plan } : {}) };
+	if (same?.asked) {
+		if (cache) cache.identities[provider.id] = { ...same, checkedAt: now };
+		return known(same);
+	}
+	if (same) {
+		return { email: same.email, ...(same.plan ? { plan: same.plan } : {}) };
 	}
 	// No answer from the service: the installed login is still known when it is
 	// exactly one of the saved copies, which hotseat keeps current below.
@@ -1032,7 +1057,10 @@ export async function collectState(
 		// already used up. It keeps its last numbers until it can be confirmed.
 		let unconfirmedId: string | undefined;
 		if (installed) {
-			const identity = await liveIdentity(provider, installed, registry, cache);
+			const identity = await liveIdentity(provider, installed, registry, cache, {
+				now,
+				recheckAfterMs: options.force ? REREAD_FLOOR_MS : PLAN_RECHECK_MS,
+			});
 			if (identity) {
 				live = {
 					credential: installed,
@@ -1045,6 +1073,17 @@ export async function collectState(
 					(record) => record.email.toLowerCase() === identity.email.toLowerCase(),
 				);
 				if (owner) await adoptIfNewer(provider, owner, installed).catch(() => false);
+				const plan = identity.fresh ? identity.plan : undefined;
+				if (owner && plan && plan !== owner.plan) {
+					const saved = await updateRegistry((current) => {
+						const record = current.accounts.find((entry) => entry.id === owner.id);
+						if (record) record.plan = plan;
+					}).then(
+						() => true,
+						() => false,
+					);
+					if (saved) owner.plan = plan;
+				}
 			} else {
 				unconfirmedId = records.find((record) => record.id === registry.active[id])?.id;
 			}

@@ -28,6 +28,7 @@ jobs:
     runs-on: macos-15
     env:
       VERSION: 0.1.${{ github.run_number }}
+      SIGNING_TEAM: 34VQHJBU97
     steps:
       - uses: actions/checkout@v4
 
@@ -40,11 +41,57 @@ jobs:
       - run: bun run lint
       - run: bun test
 
+      # The Apple Development certificate goes into a keychain of its own on
+      # the search list, where macos/build.sh finds and signs with it. macOS
+      # starts a login item only for an app signed by the team that
+      # registered it, so a build signed ad hoc never starts at login.
+      - name: Load the signing certificate
+        env:
+          CERTIFICATE_P12: ${{ secrets.SIGNING_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$CERTIFICATE_P12" ] || [ -z "$CERTIFICATE_PASSWORD" ]; then
+            echo "the SIGNING_CERTIFICATE_P12 and SIGNING_CERTIFICATE_PASSWORD secrets are not set." >&2
+            exit 1
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(openssl rand -hex 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          p12="$RUNNER_TEMP/signing.p12"
+          printf '%s' "$CERTIFICATE_P12" | base64 --decode > "$p12"
+          security import "$p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user | xargs security list-keychains -d user -s "$keychain"
+          security find-identity -v -p codesigning "$keychain"
+
       - name: Build the DMG
         env:
           HOTSEAT_VERSION: ${{ env.VERSION }}
           HOTSEAT_BUILD: ${{ github.run_number }}
         run: bash scripts/package-dmg.sh
+
+      - name: Check the app is signed by the team
+        run: |
+          mount="$RUNNER_TEMP/hotseat-dmg"
+          mkdir -p "$mount"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" dist/Hotseat.dmg >/dev/null
+          trap 'hdiutil detach "$mount" -quiet' EXIT
+          app="$mount/Hotseat.app"
+          codesign --verify --deep --strict "$app"
+          for item in "$app" "$app/Contents/Helpers/hotseat"; do
+            team="$(codesign -dv "$item" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+            if [ "$team" != "$SIGNING_TEAM" ]; then
+              echo "$item is signed by team \"$team\", not $SIGNING_TEAM." >&2
+              exit 1
+            fi
+          done
+
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
 
       # Built into a fresh draft, published only while its commit is still
       # main's head, and never marked latest here; the promote job marks the

@@ -45,7 +45,7 @@ export function appCandidates(
 const BUNDLE_ID = 'dev.hotseat.menubar';
 
 /** The process id of the running menu bar app, found by its bundle id, or nothing. */
-async function runningPid(): Promise<number | undefined> {
+export async function runningPid(): Promise<number | undefined> {
 	const proc = Bun.spawn(['lsappinfo', 'info', '-only', 'pid', '-app', BUNDLE_ID], {
 		stdout: 'pipe',
 		stderr: 'ignore',
@@ -91,7 +91,7 @@ const KEPT_FOR_APP = new Set([
  * the app, so everything else, such as the variables an agent host uses to
  * find and stop what its session started, is left behind.
  */
-function appEnvironment(env: Record<string, string | undefined>): Record<string, string> {
+export function appEnvironment(env: Record<string, string | undefined>): Record<string, string> {
 	return Object.fromEntries(
 		Object.entries(env).filter(
 			(entry): entry is [string, string] =>

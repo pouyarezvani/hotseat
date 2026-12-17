@@ -87,6 +87,23 @@ function lastErrno(): number {
 	return where ? read.i32(where, 0) : 0;
 }
 
+const RENAME_SWAP = 0x2;
+let renameSwap: ((from: Buffer, to: Buffer, flags: number) => number) | undefined;
+
+/**
+ * Exchanges what is at two paths on one volume in a single step, so neither
+ * is ever missing: each ends up where the other was. macOS only.
+ */
+export function swapPaths(a: string, b: string): void {
+	if (process.platform !== 'darwin') throw new Error('swapping two paths in place needs macOS');
+	renameSwap ??= dlopen('/usr/lib/libSystem.B.dylib', {
+		renamex_np: { args: [FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+	}).symbols.renamex_np as (from: Buffer, to: Buffer, flags: number) => number;
+	if (renameSwap(Buffer.from(`${a}\0`), Buffer.from(`${b}\0`), RENAME_SWAP) !== 0) {
+		throw new Error(`could not swap ${a} with ${b} (error ${lastErrno()})`);
+	}
+}
+
 /**
  * Takes an exclusive lock on a file in `dir`, waiting up to `timeoutMs` for
  * whoever holds it. The lock is the kernel's, held on an open file: it is

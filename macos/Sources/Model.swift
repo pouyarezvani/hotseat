@@ -179,11 +179,13 @@ struct Settings: Decodable {
 	var titleProviders: [String] = ["claude", "codex"]
 	/// Which services hotseat adds by itself when it finds one signed in.
 	var autoDetectProviders: [String] = Board.providerOrder
+	/// Install a newer release of Hotseat by itself once one is published.
+	var autoUpdate = true
 
 	private enum Keys: String, CodingKey {
 		case titleCompact, titleShowAccount, titlePercentage, titleShowModelLimits
 		case titleShortenEmail, autoThresholdPercent, autoThresholdFiveHour, autoThresholdWeekly, autoModelLimits
-		case titleProviders, autoDetectProviders
+		case titleProviders, autoDetectProviders, autoUpdate
 	}
 
 	init() {}
@@ -197,6 +199,7 @@ struct Settings: Decodable {
 		case "titleShowAccount": copy.titleShowAccount = value == "true"
 		case "titleShowModelLimits": copy.titleShowModelLimits = value == "true"
 		case "titleShortenEmail": copy.titleShortenEmail = value == "true"
+		case "autoUpdate": copy.autoUpdate = value == "true"
 		case "titlePercentage": copy.titlePercentage = value
 		case "autoThresholdPercent": copy.autoThresholdPercent = Double(value) ?? copy.autoThresholdPercent
 		case "autoThresholdFiveHour": copy.autoThresholdFiveHour = Double(value) ?? copy.autoThresholdFiveHour
@@ -236,6 +239,7 @@ struct Settings: Decodable {
 		autoModelLimits = try c.decodeIfPresent([String].self, forKey: .autoModelLimits) ?? autoModelLimits
 		autoDetectProviders =
 			try c.decodeIfPresent([String].self, forKey: .autoDetectProviders) ?? autoDetectProviders
+		autoUpdate = (try? c.decodeIfPresent(Bool.self, forKey: .autoUpdate)) ?? autoUpdate
 		let shown = try c.decodeIfPresent([String].self, forKey: .titleProviders) ?? titleProviders
 		if !shown.isEmpty { titleProviders = shown }
 	}
@@ -274,6 +278,37 @@ struct Notice: Equatable {
 	}
 }
 
+/// What the command line knows about newer releases of Hotseat. Every field
+/// is optional and a malformed one is dropped, so it never blanks the menu.
+struct UpdateInfo: Decodable {
+	/// The version installed in Applications, which an update replaces.
+	var current: String? = nil
+	/// The newest version published.
+	var latest: String? = nil
+	var available = false
+	/// Updates install without being asked.
+	var automatic = true
+	/// An automatic install should start now.
+	var due = false
+	/// What the last look for a release said when it failed.
+	var error: String? = nil
+	/// Why the last automatic install of the newest release failed.
+	var installError: String? = nil
+
+	private enum Keys: String, CodingKey { case current, latest, available, automatic, due, error, installError }
+
+	init(from decoder: Decoder) throws {
+		let c = try decoder.container(keyedBy: Keys.self)
+		current = try? c.decodeIfPresent(String.self, forKey: .current)
+		latest = try? c.decodeIfPresent(String.self, forKey: .latest)
+		available = ((try? c.decodeIfPresent(Bool.self, forKey: .available)) ?? nil) ?? false
+		automatic = ((try? c.decodeIfPresent(Bool.self, forKey: .automatic)) ?? nil) ?? true
+		due = ((try? c.decodeIfPresent(Bool.self, forKey: .due)) ?? nil) ?? false
+		error = try? c.decodeIfPresent(String.self, forKey: .error)
+		installError = try? c.decodeIfPresent(String.self, forKey: .installError)
+	}
+}
+
 struct Board: Decodable {
 	let updatedAt: String
 	var providers: [String: ProviderState]
@@ -281,8 +316,10 @@ struct Board: Decodable {
 	var settings: Settings
 	/// What each service's status page says; absent for one that has none.
 	var services: [String: ServiceStatus] = [:]
+	/// Whether a newer Hotseat is published; absent when nothing is known.
+	var update: UpdateInfo? = nil
 
-	private enum Keys: String, CodingKey { case updatedAt, providers, settings, services }
+	private enum Keys: String, CodingKey { case updatedAt, providers, settings, services, update }
 
 	init(from decoder: Decoder) throws {
 		let c = try decoder.container(keyedBy: Keys.self)
@@ -290,6 +327,7 @@ struct Board: Decodable {
 		providers = try c.decode([String: ProviderState].self, forKey: .providers)
 		settings = try c.decodeIfPresent(Settings.self, forKey: .settings) ?? Settings()
 		services = (try? c.decodeIfPresent([String: ServiceStatus].self, forKey: .services)) ?? [:]
+		update = (try? c.decodeIfPresent(UpdateInfo.self, forKey: .update)) ?? nil
 	}
 
 	/// The board as it will look once a switch to this account lands. Shown the

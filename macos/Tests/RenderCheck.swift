@@ -35,6 +35,10 @@ let panelBoard = boardFor("""
 {"id":"e","email":"someone@example.com","slot":1,"plan":"Google AI Pro","disabled":false,"usage":{"fetchedAt":"2026-09-16T12:00:00Z","windows":[{"key":"gemini-5h","label":"Gemini 5h","percent":0},{"key":"gemini-weekly","label":"Gemini week","percent":0.3},{"key":"3p-5h","label":"Claude and GPT 5h","percent":0},{"key":"3p-weekly","label":"Claude and GPT week","percent":0},{"key":"argon-weekly","label":"Gemini 4 Argon week","percent":4.2}]}}]}}}
 """)
 
+let offeredUpdate = try! JSONDecoder().decode(
+	UpdateInfo.self,
+	from: Data(#"{"current":"0.1.7","latest":"0.1.8","available":true,"automatic":true,"due":false}"#.utf8))
+
 func renderPanel(_ configure: (PanelModel) -> Void, dark: Bool = true) -> NSBitmapImageRep? {
 	let model = PanelModel()
 	model.board = panelBoard
@@ -101,6 +105,17 @@ let pages: [(String, (PanelModel) -> Void, Bool)] = [
 		]
 	}, true),
 	("add", { $0.page = .add }, true),
+	("update", { model in
+		var board = panelBoard
+		board.update = offeredUpdate
+		model.board = board
+	}, true),
+	("update-settings", { model in
+		var board = panelBoard
+		board.update = offeredUpdate
+		model.board = board
+		model.page = .settings
+	}, true),
 	("empty", { $0.board = boardFor("{\"updatedAt\":\"2026-09-16T12:00:00Z\",\"providers\":{}}") }, true),
 ]
 var heights: [String: CGFloat] = [:]
@@ -117,6 +132,20 @@ for (name, configure, dark) in pages {
 check(
 	"an open picker shows its choices under it, and a closed one takes no room for them",
 	(heights["picker"] ?? 0) > (heights["settings"] ?? 0), "\(heights)")
+check(
+	"a newer release shows above the accounts, and the settings say what is installed",
+	(heights["update"] ?? 0) > (heights["accounts"] ?? 0) && (heights["update-settings"] ?? 0) > 0, "\(heights)")
+let oddUpdate = try? JSONDecoder().decode(
+	UpdateInfo.self, from: Data(#"{"current":7,"latest":"0.1.8","available":"yes","due":true}"#.utf8))
+check(
+	"an update with a malformed field keeps the rest of it",
+	oddUpdate?.current == nil && oddUpdate?.latest == "0.1.8" && oddUpdate?.available == false && oddUpdate?.due == true)
+check(
+	"a board says nothing about updates when the command line did not",
+	panelBoard.update == nil && panelBoard.settings.autoUpdate)
+check(
+	"turning automatic updates off shows at once",
+	panelBoard.withSetting("autoUpdate", "false").settings.autoUpdate == false)
 check(
 	"the dropdown is as tall as its content, not a fixed size",
 	(heights["options"] ?? 0) > (heights["accounts"] ?? 0) && (heights["empty"] ?? 0) < (heights["accounts"] ?? 0),

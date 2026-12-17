@@ -63,6 +63,8 @@ export interface Settings {
 	brakePoints: number;
 	/** The window, in minutes, the brake measures burn over. */
 	brakeMinutes: number;
+	/** Install a newer release of Hotseat by itself, once one is published. */
+	autoUpdate: boolean;
 }
 
 export const DEFAULTS: Settings = {
@@ -87,6 +89,7 @@ export const DEFAULTS: Settings = {
 	guardChatAgents: 5,
 	brakePoints: 25,
 	brakeMinutes: 60,
+	autoUpdate: true,
 };
 
 interface Bound {

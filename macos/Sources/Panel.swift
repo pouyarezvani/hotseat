@@ -95,6 +95,8 @@ final class PanelModel: ObservableObject {
 	@Published var loadError = ""
 	/// The tallest the scrolling part may grow before it scrolls.
 	@Published var maxPageHeight: CGFloat = 520
+	/// A newer Hotseat is being downloaded and put in place.
+	@Published var installingUpdate = false
 	/// Called when the content's height changed, so the window can follow it.
 	var layoutChanged: () -> Void = {}
 }
@@ -114,6 +116,8 @@ struct PanelActions {
 	var addFromToken: () -> Void = {}
 	var editAccounts: () -> Void = {}
 	var editSettings: () -> Void = {}
+	var installUpdate: () -> Void = {}
+	var checkForUpdates: () -> Void = {}
 }
 
 /// The choices the settings page offers, kept as data so the checks can read
@@ -834,6 +838,9 @@ struct AccountsPage: View {
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 14) {
+			if let update = model.board?.update, update.available, let latest = update.latest {
+				updateBanner(update, latest: latest)
+			}
 			if let board = model.board, !board.orderedProviders.isEmpty {
 				ForEach(board.orderedProviders, id: \.id) { entry in
 					VStack(alignment: .leading, spacing: 7) {
@@ -878,6 +885,41 @@ struct AccountsPage: View {
 		.padding(.horizontal, 2)
 		.help(
 			"Your \(entry.title) accounts. The count is how many you could switch to right now: accounts that are on, not already in use, and have at least \(Int(Account.minimumUsableHeadroom))% left on their fullest limit.")
+	}
+
+	/// Says a newer Hotseat is out, and installs it on a click.
+	private func updateBanner(_ update: UpdateInfo, latest: String) -> some View {
+		let have = update.current.map { " You have \($0)." } ?? ""
+		let detail: String
+		if model.installingUpdate {
+			detail = "Installing Hotseat \(latest). The menu bar app starts again by itself when it is done."
+		} else if let failed = update.installError {
+			detail = "Hotseat \(latest) could not be installed: \(failed)."
+		} else if update.automatic {
+			detail = "Hotseat \(latest) installs by itself shortly.\(have)"
+		} else {
+			detail = "Hotseat \(latest) is out.\(have)"
+		}
+		return HStack(alignment: .center, spacing: 10) {
+			Image(systemName: "arrow.down.circle.fill").font(.system(size: 16)).foregroundStyle(theme.accent)
+			VStack(alignment: .leading, spacing: 2) {
+				Text("Update available").font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.text)
+				Text(detail).font(.system(size: 11)).foregroundStyle(theme.soft)
+					.fixedSize(horizontal: false, vertical: true)
+			}
+			Spacer(minLength: 8)
+			ActionButton(
+				title: model.installingUpdate ? "Installing\u{2026}" : "Install", kind: .primary,
+				tip: "Download Hotseat \(latest), check that its signature is valid and comes from the same developer as this copy, and put it in place of this one. The menu bar app closes and opens again on the new version."
+			) {
+				if !model.installingUpdate { actions.installUpdate() }
+			}
+			.frame(width: 104)
+		}
+		.padding(10)
+		.frame(maxWidth: .infinity, alignment: .leading)
+		.background(theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+		.help("A newer release of Hotseat, \(latest), has been published.\(have) It never installs in the middle of an account switch, and never replaces this copy with an older one.")
 	}
 
 	private func notice(_ title: String, _ detail: String) -> some View {
@@ -1131,6 +1173,26 @@ struct SettingsPage: View {
 				}
 			}
 
+			group(
+				"Updates",
+				tip: "How Hotseat keeps itself up to date. It looks on GitHub for a newer release every six hours."
+			) {
+				ToggleRow(
+					title: "Install updates automatically", key: "autoUpdate", on: settings.autoUpdate,
+					tip: "When a newer release of Hotseat is published, download it, check that its signature is valid and comes from the same developer as this copy, put it in place of this one, and open the menu bar app again. It never installs in the middle of an account switch. Turn it off to install updates yourself.",
+					set: set)
+				ActionButton(
+					title: "Check for updates", kind: .quiet, hint: board.update?.current.map { "v\($0)" },
+					symbol: "arrow.triangle.2.circlepath",
+					tip: "Look on GitHub for a newer release right now instead of waiting for the next look, which happens every six hours."
+				) { actions.checkForUpdates() }
+				Text(updateStatus(board.update))
+					.font(.system(size: 11)).foregroundStyle(theme.faint)
+					.fixedSize(horizontal: false, vertical: true)
+					.padding(.horizontal, 10).padding(.vertical, 4)
+					.help("What Hotseat last learned about releases. Run  hotseat update  in a terminal to install the newest one now.")
+			}
+
 			group("Files", tip: "The two files hotseat keeps for you to edit by hand.") {
 				ActionButton(
 					title: "Edit accounts.json\u{2026}", kind: .quiet, symbol: "doc.text",
@@ -1142,6 +1204,23 @@ struct SettingsPage: View {
 				) { actions.editSettings() }
 			}
 		}
+	}
+
+	/// What is known about releases, in a sentence.
+	private func updateStatus(_ update: UpdateInfo?) -> String {
+		guard let update, let current = update.current else {
+			return "This copy of Hotseat is not the one in Applications, so it is not updated."
+		}
+		var text: String
+		if update.available, let latest = update.latest {
+			text = "Hotseat \(latest) is available; you have \(current)."
+		} else if update.latest != nil {
+			text = "Hotseat \(current) is the newest release."
+		} else {
+			text = "Hotseat \(current) is installed; no release has been looked up yet."
+		}
+		if let error = update.error { text += " The last look failed: \(error)." }
+		return text
 	}
 
 	/// The choices giving one window a limit of its own, or none.

@@ -29,6 +29,10 @@ const VERSION_TIMEOUT_MS = 5_000;
 const SECURITY = '/usr/bin/security';
 const KEYCHAIN_SERVICE = 'gemini';
 const KEYCHAIN_ACCOUNT = 'antigravity';
+/** The item a unified sign-in keeps its login in, from agy 1.5.32 on. */
+const UNIFIED_ACCOUNT = 'antigravity-unified';
+/** The empty file a unified sign-in leaves beside the agent's settings. */
+const UNIFIED_MARKER = 'antigravity-unified-session';
 const KEYCHAIN_PREFIX = 'go-keyring-base64:';
 const NOT_FOUND_RC = 44;
 const REQUEST_TIMEOUT_MS = 20_000;
@@ -44,6 +48,8 @@ interface AntigravityToken {
 
 interface QuotaBucket {
 	bucketId?: string;
+	/** What a bucket with no window is named for: one model at one effort level. */
+	displayName?: string;
 	window?: string;
 	resetTime?: string;
 	remainingFraction?: number;
@@ -93,6 +99,12 @@ function storePath(): string {
 	return join(hotseatHome(), 'antigravity.json');
 }
 
+/** Where Antigravity keeps its settings, which a unified sign-in marks. */
+function antigravityHome(): string {
+	const override = process.env.HOTSEAT_ANTIGRAVITY_HOME;
+	return override && override.length > 0 ? override : join(homedir(), '.gemini');
+}
+
 function tokenOf(credential: Credential): AntigravityToken | null {
 	const token = credential.token as Partial<AntigravityToken> | undefined;
 	if (!token || typeof token.access_token !== 'string' || token.access_token.length === 0) {
@@ -139,10 +151,19 @@ function windowRank(window: string | undefined): number {
 	return rank < 0 ? WINDOW_ORDER.length : rank;
 }
 
+/** "Gemini 4 Neon (XHigh)" is one effort level of the model "Gemini 4 Neon". */
+function modelOf(bucket: QuotaBucket & { bucketId: string }): { key: string; name: string } | null {
+	const name = (bucket.displayName ?? '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+	if (name.length === 0) return null;
+	return { key: bucket.bucketId.replace(/-(?:minimal|low|medium|high|xhigh|max)$/i, ''), name };
+}
+
 /**
  * Turns the service's answer into limits. It says how much is left, so what is
  * used is the rest. A limit that comes with no number is left out rather than
- * shown as empty or full, since the answer did not say which.
+ * shown as empty or full, since the answer did not say which. A bucket with no
+ * window is one model at one effort level, as a unified sign-in reports them:
+ * each model is one limit, as full as the fullest of its levels.
  */
 export function mapUsage(payload: QuotaSummary, fetchedAt: string): UsageSnapshot {
 	const windows: UsageWindow[] = [];
@@ -151,11 +172,32 @@ export function mapUsage(payload: QuotaSummary, fetchedAt: string): UsageSnapsho
 		const buckets = [...(group.buckets ?? [])].sort(
 			(a, b) => windowRank(a.window) - windowRank(b.window),
 		);
+		const models = new Map<string, UsageWindow>();
 		for (const bucket of buckets) {
 			if (typeof bucket.bucketId !== 'string' || typeof bucket.remainingFraction !== 'number') {
 				continue;
 			}
 			const used = Math.min(100, Math.max(0, (1 - bucket.remainingFraction) * 100));
+			const model =
+				bucket.window === undefined ? modelOf({ ...bucket, bucketId: bucket.bucketId }) : null;
+			if (model) {
+				const percent = Math.round(used * 10) / 10;
+				const known = models.get(model.key);
+				if (!known) {
+					const window: UsageWindow = {
+						key: model.key,
+						label: model.name,
+						percent,
+						...(typeof bucket.resetTime === 'string' ? { resetsAt: bucket.resetTime } : {}),
+					};
+					models.set(model.key, window);
+					windows.push(window);
+				} else if (percent > known.percent) {
+					known.percent = percent;
+					if (typeof bucket.resetTime === 'string') known.resetsAt = bucket.resetTime;
+				}
+				continue;
+			}
 			const span = bucket.window === 'weekly' ? 'week' : (bucket.window ?? 'limit');
 			windows.push({
 				key: bucket.bucketId,
@@ -369,8 +411,8 @@ export const KEYCHAIN_COMMAND_LIMIT = 4095;
  * here, before anything is written: the tool would cut the command in two,
  * store a login that does not decode, and print the rest of it.
  */
-export function keychainCommand(hex: string): string {
-	const line = `add-generic-password -U -a ${quote(KEYCHAIN_ACCOUNT)} -s ${quote(KEYCHAIN_SERVICE)} -X ${hex}\n`;
+export function keychainCommand(hex: string, account = KEYCHAIN_ACCOUNT): string {
+	const line = `add-generic-password -U -a ${quote(account)} -s ${quote(KEYCHAIN_SERVICE)} -X ${hex}\n`;
 	if (Buffer.byteLength(line, 'utf8') > KEYCHAIN_COMMAND_LIMIT) {
 		throw new Error('the Antigravity login is too long to store safely - nothing was written');
 	}
@@ -390,7 +432,7 @@ export function encodeKeychain(credential: Credential): string {
  */
 export const antigravitySession: SessionSupport = {
 	homeVariable: 'HOTSEAT_ANTIGRAVITY_HOME',
-	sharedHome: () => join(homedir(), '.gemini'),
+	sharedHome: antigravityHome,
 	sharedEntries: [],
 	defaultCommand: 'agy',
 	writeLogin: async () => {
@@ -406,6 +448,48 @@ export const antigravitySession: SessionSupport = {
 	forget: async () => undefined,
 };
 
+/** The login an item holds, null for one that holds none, or undefined when there is no such item. */
+async function readItem(account: string): Promise<Credential | null | undefined> {
+	const proc = Bun.spawn(
+		[SECURITY, 'find-generic-password', '-a', account, '-w', '-s', KEYCHAIN_SERVICE],
+		{ stdout: 'pipe', stderr: 'ignore' },
+	);
+	const [text, code] = await Promise.all([
+		new Response(proc.stdout).text(),
+		settleWithin(proc, KEYCHAIN_TIMEOUT_MS, 'the keychain'),
+	]);
+	if (code === NOT_FOUND_RC) return undefined;
+	if (code !== 0) throw new Error(`keychain read failed with status ${code}`);
+	return decodeKeychain(text);
+}
+
+/** Whether the keychain holds an item, without reading what is in it. */
+async function hasItem(account: string): Promise<boolean> {
+	const proc = Bun.spawn(
+		[SECURITY, 'find-generic-password', '-a', account, '-s', KEYCHAIN_SERVICE],
+		{
+			stdout: 'ignore',
+			stderr: 'ignore',
+		},
+	);
+	const code = await settleWithin(proc, KEYCHAIN_TIMEOUT_MS, 'the keychain');
+	if (code === NOT_FOUND_RC) return false;
+	if (code !== 0) throw new Error(`keychain read failed with status ${code}`);
+	return true;
+}
+
+/**
+ * Which item a login goes in to be the one in use: the unified one when this
+ * Mac has it, or has signed in that way; the older one when that is all there
+ * is; and with neither, whichever the login itself came from.
+ */
+async function liveItem(credential: Credential): Promise<string> {
+	if (await hasItem(UNIFIED_ACCOUNT)) return UNIFIED_ACCOUNT;
+	if (await Bun.file(join(antigravityHome(), UNIFIED_MARKER)).exists()) return UNIFIED_ACCOUNT;
+	if (await hasItem(KEYCHAIN_ACCOUNT)) return KEYCHAIN_ACCOUNT;
+	return credential.unified === true ? UNIFIED_ACCOUNT : KEYCHAIN_ACCOUNT;
+}
+
 export class AntigravityProvider implements Provider {
 	readonly id = 'antigravity' as const;
 	readonly displayName = 'Antigravity';
@@ -413,24 +497,25 @@ export class AntigravityProvider implements Provider {
 	readonly liveSwap = false;
 	readonly session = antigravitySession;
 
+	/**
+	 * The login the agent signs in with: the unified sign-in's item when there
+	 * is one, which is the one a unified agent reads, and the older item
+	 * otherwise.
+	 */
 	async readAgentCredential(): Promise<Credential | null> {
-		const proc = Bun.spawn(
-			[SECURITY, 'find-generic-password', '-a', KEYCHAIN_ACCOUNT, '-w', '-s', KEYCHAIN_SERVICE],
-			{ stdout: 'pipe', stderr: 'ignore' },
-		);
-		const [text, code] = await Promise.all([
-			new Response(proc.stdout).text(),
-			settleWithin(proc, KEYCHAIN_TIMEOUT_MS, 'the keychain'),
-		]);
-		if (code === NOT_FOUND_RC) return null;
-		if (code !== 0) throw new Error(`keychain read failed with status ${code}`);
-		return decodeKeychain(text);
+		const unified = await readItem(UNIFIED_ACCOUNT);
+		if (unified !== undefined) return unified;
+		return (await readItem(KEYCHAIN_ACCOUNT)) ?? null;
 	}
 
-	/** Written through `security -i`, so the login never appears in a process list. */
+	/**
+	 * Written through `security -i`, so the login never appears in a process
+	 * list, and into the item the agent reads: the unified one once this Mac
+	 * signs in that way, the older one otherwise.
+	 */
 	async writeAgentCredential(credential: Credential): Promise<void> {
 		const hex = Buffer.from(encodeKeychain(credential), 'utf8').toString('hex');
-		const line = keychainCommand(hex);
+		const line = keychainCommand(hex, await liveItem(credential));
 		const proc = Bun.spawn([SECURITY, '-i'], {
 			stdin: new TextEncoder().encode(line),
 			stdout: 'ignore',

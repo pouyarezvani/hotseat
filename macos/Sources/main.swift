@@ -14,6 +14,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 	private lazy var dropdown = DropdownController(model: model, actions: panelActions())
 	private var timer: Timer?
 	private var isBusy = false
+	/// While a newer Hotseat is being installed, which runs beside the refreshes.
+	private var isUpdating = false {
+		didSet { model.installingUpdate = isUpdating }
+	}
 	/// Between the Mac going to sleep and waking fully. The brief wakes a
 	/// closed lid makes in between are not full wakes, and a pass there could
 	/// renew a login and fall asleep before the new token comes back.
@@ -147,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 				self.announce(reports)
 				self.rescheduleTimer()
 				self.drainQueue()
+				self.startUpdateIfDue()
 			}
 		}
 	}
@@ -334,7 +339,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 			editAccounts: { [weak self] in self?.openInEditor("accounts.json", ifMissing: nil) },
 			editSettings: { [weak self] in
 				self?.openInEditor("settings.json", ifMissing: "{\n\t\"version\": 1\n}\n")
-			})
+			},
+			installUpdate: { [weak self] in self?.installUpdate(automatic: false) },
+			checkForUpdates: { [weak self] in self?.perform(["update", "--check"]) })
+	}
+
+	/// Starts an install by itself once the command line says a newer release is due.
+	private func startUpdateIfDue() {
+		guard let board, board.settings.autoUpdate, board.update?.due == true else { return }
+		installUpdate(automatic: true)
+	}
+
+	/// An install downloads and checks a whole release, so it runs beside the
+	/// regular refreshes with time for a slow connection. One asked for by hand
+	/// says when it fails; one started by itself leaves that to the board. Once
+	/// it is in place the command line opens the new app, which ends this one.
+	private func installUpdate(automatic: Bool) {
+		guard !isUpdating else { return }
+		isUpdating = true
+		DispatchQueue.global(qos: .utility).async { [weak self] in
+			guard let self else { return }
+			let runner = Runner()
+			let ok = runner.run(["update"] + (automatic ? ["--auto"] : []), timeout: Runner.updateTimeout) != nil
+			let reason = runner.lastError
+			DispatchQueue.main.async {
+				self.isUpdating = false
+				if !ok && !automatic {
+					self.report(failure: ["update"], reason: reason, title: "Hotseat was not updated")
+				}
+				self.refresh()
+			}
+		}
 	}
 
 	/// Opens one of hotseat's files in a code editor: Cursor first, then VS

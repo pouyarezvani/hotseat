@@ -12,6 +12,6 @@ const SWITCH_WAIT_MS = 120_000;
  * none acts on what another is halfway through changing. It is taken before
  * the renewal lock, never after.
  */
-export function holdSwitch(provider: ProviderId): Promise<Lock> {
-	return acquireLock(hotseatHome(), SWITCH_WAIT_MS, `switch-${provider}.lock`);
+export function holdSwitch(provider: ProviderId, waitMs = SWITCH_WAIT_MS): Promise<Lock> {
+	return acquireLock(hotseatHome(), waitMs, `switch-${provider}.lock`);
 }

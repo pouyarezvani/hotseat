@@ -72,6 +72,7 @@ import { activate, nextAvailable, pickBest, rotateNext, type SwitchResult } from
 import { holdSwitch } from './core/switch-lock.ts';
 import { exportAccounts, importAccounts, moveSlot, purge, swapSlots } from './core/transfer.ts';
 import { PROVIDER_IDS, type ProviderId, type State } from './core/types.ts';
+import { installUpdate, updateNotice, updateSummary } from './core/update.ts';
 import { withHistory, withoutLimits } from './core/usage-history.ts';
 import { fullyAwake } from './core/wake.ts';
 import { clearRunMark, markRunning } from './providers/process.ts';
@@ -132,9 +133,13 @@ async function status(json: boolean, force: boolean): Promise<number> {
 	// A status page is not asked while the lid is closed, and one that cannot
 	// be reached never holds the board up.
 	const services = awake ? await serviceStatuses(inUse).catch(() => ({})) : {};
+	// GitHub is asked about releases on the same terms, and only once a look is due.
+	const update = await updateSummary({ check: awake }).catch(() => undefined);
 	await writeJsonAtomic(snapshotPath(), { ...state, services }).catch(() => undefined);
 	if (json) {
-		process.stdout.write(`${JSON.stringify({ ...state, settings, services })}\n`);
+		process.stdout.write(
+			`${JSON.stringify({ ...state, settings, services, ...(update ? { update } : {}) })}\n`,
+		);
 		return 0;
 	}
 	warnUnreadable(await loadRegistry());
@@ -147,6 +152,52 @@ async function status(json: boolean, force: boolean): Promise<number> {
 			services,
 		})}\n`,
 	);
+	const notice = update ? updateNotice(update) : undefined;
+	if (notice) note(notice);
+	return 0;
+}
+
+/**
+ * Looks for a newer release, and installs it unless only a look was asked
+ * for. `--auto` is how the menu bar app starts an install by itself: it
+ * follows the setting, and waits after one that failed.
+ */
+async function update(rest: readonly string[]): Promise<number> {
+	const json = rest.includes('--json');
+	if (rest.includes('--check')) {
+		const summary = await updateSummary({ check: true, force: true });
+		if (json) {
+			process.stdout.write(`${JSON.stringify(summary)}\n`);
+			return 0;
+		}
+		if (!summary.app) {
+			note('Hotseat.app is not installed in an Applications folder, so there is nothing to update');
+			return 0;
+		}
+		if (!summary.latest) {
+			problem(
+				`could not tell which release is the newest: ${summary.error ?? 'GitHub said nothing'}`,
+			);
+			return 1;
+		}
+		const notice = updateNotice(summary);
+		if (notice) note(notice);
+		else success(`Hotseat ${summary.current} is the newest`);
+		if (summary.error) note(`the last look at GitHub failed: ${summary.error}`);
+		return 0;
+	}
+	const automatic = rest.includes('--auto');
+	const outcome = await installUpdate({
+		automatic,
+		...(automatic || json ? {} : { progress: (line: string) => note(line) }),
+	});
+	if (json) {
+		process.stdout.write(`${JSON.stringify(outcome)}\n`);
+		return 0;
+	}
+	if (outcome.result === 'installed' || outcome.result === 'current') success(outcome.detail);
+	else note(outcome.detail);
+	if (outcome.relaunched) note('the menu bar app is starting again from the new version');
 	return 0;
 }
 
@@ -733,6 +784,8 @@ export async function main(argv: readonly string[]): Promise<number> {
 				success('the menu bar app is running');
 				return 0;
 			}
+			case 'update':
+				return await update(rest);
 			case 'auto': {
 				if (rest.includes('--once')) {
 					const reports = await autoTick();

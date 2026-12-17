@@ -85,6 +85,8 @@ const GROUPS: Group[] = [
 			{ usage: 'menubar install', what: 'and start it whenever you log in' },
 			{ usage: 'menubar stop | uninstall', what: 'close it, or stop it starting at login' },
 			{ usage: 'menubar status', what: 'is it running, is it set to start at login' },
+			{ usage: 'update', what: 'install the newest release of Hotseat now' },
+			{ usage: 'update --check', what: 'look for a newer release without installing it' },
 		],
 	},
 	{

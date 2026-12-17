@@ -63,6 +63,10 @@ final class Runner {
 	/// A sign-in waits on a person and a browser, so it gets far longer.
 	static let signInTimeout: TimeInterval = 300
 
+	/// An update downloads and checks a whole release, which a slow connection
+	/// takes a while over.
+	static let updateTimeout: TimeInterval = 600
+
 	/// How long a command asked to stop gets before it is killed, and how long
 	/// its output is waited for once it has ended.
 	static let grace: TimeInterval = 2

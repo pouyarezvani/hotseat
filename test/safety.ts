@@ -17,11 +17,21 @@ const isKeychainTool = (program: string | undefined): boolean =>
 	program === '/usr/bin/security' || program === 'security';
 const spawn = Bun.spawn;
 
+/** The stand-in sees the environment as it is now, which a test may have changed. */
+function withEnv(options: object | undefined): object {
+	const given = (options ?? {}) as { env?: Record<string, string | undefined> };
+	return { ...given, env: { ...process.env, ...given.env } };
+}
+
 Bun.spawn = ((first: string[] | { cmd: string[] }, options?: object) => {
 	if (Array.isArray(first)) {
 		const [program, ...rest] = first;
-		return spawn(isKeychainTool(program) ? [standIn, ...rest] : first, options as never);
+		return isKeychainTool(program)
+			? spawn([standIn, ...rest], withEnv(options) as never)
+			: spawn(first, options as never);
 	}
 	const [program, ...rest] = first.cmd;
-	return spawn(isKeychainTool(program) ? { ...first, cmd: [standIn, ...rest] } : first);
+	return isKeychainTool(program)
+		? spawn({ ...withEnv(first), cmd: [standIn, ...rest] } as never)
+		: spawn(first);
 }) as typeof Bun.spawn;

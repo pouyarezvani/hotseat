@@ -72,9 +72,10 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
 ```
  It puts one there only where
 there is none, or where a link points to nothing or to another copy of the app;
-a link to a build of your own, and any file, are left as they are. To
-update, download the DMG again and replace the app. `bash scripts/package-dmg.sh`
-builds the same DMG locally into `dist/`.
+a link to a build of your own, and any file, are left as they are. A downloaded
+app keeps itself up to date (see [Updates](#updates)); to update by hand,
+download the DMG again and replace the app, or run `hotseat update`.
+`bash scripts/package-dmg.sh` builds the same DMG locally into `dist/`.
 
 ## Adding accounts
 
@@ -344,6 +345,8 @@ or the name you gave it.
 | `hotseat export <file>` | write accounts and logins to a file |
 | `hotseat import <file>` | read them back in |
 | `hotseat purge --yes` | delete everything hotseat stores |
+| `hotseat update` | install the newest release of Hotseat now |
+| `hotseat update --check` | look for a newer release without installing it |
 
 An export contains live logins. Keep it private and delete it when done.
 
@@ -367,6 +370,7 @@ An export contains live logins. Keep it private and delete it when done.
 | `autoIntervalSeconds` | `120` | seconds between checks for `hotseat auto` |
 | `autoProviders` | every service | which services to switch |
 | `barWidth` | `14` | meter width in the terminal |
+| `autoUpdate` | `true` | install a newer release of Hotseat by itself; see [Updates](#updates) |
 
 Values are bounded, because a bad one breaks something concrete.
 
@@ -382,11 +386,18 @@ credential when you switch.
 - **Codex** keeps its credential in a file under its home directory.
 - **Grok** keeps its login in `~/.grok/auth.json`. Renewing it gives a new token
   for the next renewal and ends the old one, so hotseat saves a renewed login
-  before it uses it, as it does for Codex.
-- **Antigravity** keeps its login in one Keychain item. Renewing it gives a new
-  access token and leaves the token that renews it as it was. The sign-in client
-  the renewal needs is read from the installed `agy` program and remembered in
-  `~/.hotseat/antigravity.json` until that program changes.
+  before it uses it, as it does for Codex. A Grok that signs in through Cursor
+  (the unified build) files its login under `cursor::session`, with no email in
+  it: hotseat asks Cursor's account service whose it is, reads the plan's
+  included usage from there, and renews the login at Cursor once it is within a
+  week of its sixty days. An older login made at `auth.x.ai` keeps working as
+  before, and a switch files each kind under its own key.
+- **Antigravity** keeps its login in one Keychain item: `antigravity`, or
+  `antigravity-unified` once it signs in the unified way (agy 1.5.32 on), which
+  hotseat reads first and writes to whenever that is the one in use. Renewing it
+  gives a new access token and leaves the token that renews it as it was. The
+  sign-in client the renewal needs is read from the installed `agy` program and
+  remembered in `~/.hotseat/antigravity.json` until that program changes.
 
 Usage comes from the same endpoints each agent uses for its own display, read
 with each account's own credential. Every account is polled, not only the one in
@@ -416,6 +427,7 @@ Everything hotseat stores lives in `~/.hotseat`, owner-readable only:
 ├── service-status.json what each service's status page last said
 ├── statusline.json   the last board, for `hotseat statusline` to read
 ├── antigravity.json  the sign-in client Antigravity's login is renewed with
+├── update.json       the newest release last seen, and the last automatic install
 ├── guard.json        the helper reservations, readings and brakes
 ├── logs/             one file per day: switches, brakes, helper decisions (30 days)
 ├── auto-state.json   what the last automatic switch left behind
@@ -451,6 +463,46 @@ exactly as written and reported by `hotseat status` and `hotseat list`.
 hotseat rewrites this file whenever a token is refreshed or an account is
 switched, so make an edit and save it rather than keeping it open for long.
 The file holds live logins: keep it to yourself.
+
+## Updates
+
+Hotseat looks on GitHub for a newer release every six hours, and whenever you
+ask, through the public releases API with no sign-in or token. When one is
+out, the dropdown shows **Update available** above your accounts and
+`hotseat status` says so under the board.
+
+With **Install updates automatically** on, which it is unless you turn it off
+(`autoUpdate`, or the toggle in the menu bar's Settings), Hotseat installs it
+by itself:
+
+1. It downloads `Hotseat.dmg` from the release and checks it against the size
+   and checksum GitHub lists.
+2. It opens the image read-only and checks the app inside: it is the version
+   the release names and newer than the one installed, its signature is valid,
+   and it and the `hotseat` it carries are signed by the same team as the app it
+   replaces, which must be the release team. Anything else is refused, and an
+   older build is never installed.
+3. It copies the new app next to `/Applications/Hotseat.app` and swaps the two
+   in one step, so the old app stays until the new one is in place, and only
+   then deletes the old one. This waits for any account switch underway, and
+   steps aside while another installer is putting a copy in place.
+4. It closes the menu bar app and opens it again on the new version.
+
+An install that fails is tried again by itself six hours later; `hotseat update`
+tries at once. Each update is in `hotseat logs`.
+
+```sh
+hotseat update            # install the newest release now
+hotseat update --check    # look for one without installing it
+hotseat config set autoUpdate false   # install updates yourself
+```
+
+Updates go to the app in your Applications folder: a build of your own, or a
+copy not signed by the release team, is never replaced. A script of your own
+that installs releases can run beside this one. Hotseat reads the installed
+version again just before it swaps, and waits while another installer has a
+copy at `/Applications/Hotseat.app.new`, so neither puts back an older build
+over the other.
 
 ## Relaunching the menu bar app
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { chmod } from 'node:fs/promises';
+import { chmod, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readJson } from '../src/core/fs.ts';
 import {
@@ -170,6 +170,63 @@ describe('reading the limits the service reports', () => {
 
 	test('an answer with nothing in it is no limits, not a crash', () => {
 		expect(mapUsage({}, 'now').windows).toEqual([]);
+	});
+});
+
+describe('the limits a unified sign-in reports', () => {
+	/** What the service answered for a unified account, trimmed. */
+	const UNIFIED = {
+		groups: [
+			{
+				displayName: 'All Models',
+				buckets: [
+					{
+						bucketId: 'gemini-4-neon-high',
+						displayName: 'Gemini 4 Neon (High)',
+						remainingFraction: 1,
+					},
+					{
+						bucketId: 'gemini-4-neon-xhigh',
+						displayName: 'Gemini 4 Neon (XHigh)',
+						remainingFraction: 0.75,
+					},
+					{
+						bucketId: 'gemini-4-neon-low',
+						displayName: 'Gemini 4 Neon (Low)',
+						remainingFraction: 0.9,
+					},
+					{
+						bucketId: 'claude-opus-5-5-max',
+						displayName: 'Claude Opus 5.5 (Max)',
+						remainingFraction: 1,
+					},
+					{
+						bucketId: 'claude-opus-5-5-low',
+						displayName: 'Claude Opus 5.5 (Low)',
+						remainingFraction: 1,
+					},
+				],
+			},
+		],
+	};
+
+	test('are one limit per model, named for it, as full as its fullest effort level', () => {
+		expect(mapUsage(UNIFIED, 'now').windows).toEqual([
+			{ key: 'gemini-4-neon', label: 'Gemini 4 Neon', percent: 25 },
+			{ key: 'claude-opus-5-5', label: 'Claude Opus 5.5', percent: 0 },
+		]);
+	});
+
+	test('a bucket with neither a window nor a name keeps the way it was read before', () => {
+		const usage = mapUsage(
+			{
+				groups: [
+					{ displayName: 'All Models', buckets: [{ bucketId: 'x', remainingFraction: 0.5 }] },
+				],
+			},
+			'now',
+		);
+		expect(usage.windows).toEqual([{ key: 'x', label: 'All limit', percent: 50 }]);
 	});
 });
 
@@ -402,5 +459,135 @@ describe('a login whose access token has run out', () => {
 				new AntigravityProvider().fetchUsage(login('2020-01-01T00:00:00Z')),
 			).rejects.toThrow('open Antigravity once');
 		});
+	});
+});
+
+describe('the login a unified sign-in keeps', () => {
+	/** A keychain kept in a folder, with the agent's settings folder beside it. */
+	async function withKeychain(
+		work: (keychain: {
+			put(account: string, login: unknown): Promise<void>;
+			read(account: string): Promise<unknown>;
+			items(): Promise<string[]>;
+			home: string;
+		}) => Promise<void>,
+	): Promise<void> {
+		await withHome(async (root) => {
+			const store = join(root, 'keychain');
+			const home = join(root, 'gemini');
+			await mkdir(join(store, 'gemini'), { recursive: true });
+			await mkdir(home, { recursive: true });
+			process.env.HOTSEAT_TEST_KEYCHAIN = store;
+			process.env.HOTSEAT_ANTIGRAVITY_HOME = home;
+			try {
+				await work({
+					home,
+					put: (account, value) =>
+						writeFile(
+							join(store, 'gemini', account),
+							encodeKeychain(value as Record<string, unknown>),
+						),
+					read: async (account) =>
+						decodeKeychain(await Bun.file(join(store, 'gemini', account)).text()),
+					items: async () => (await readdir(join(store, 'gemini'))).sort(),
+				});
+			} finally {
+				delete process.env.HOTSEAT_TEST_KEYCHAIN;
+				delete process.env.HOTSEAT_ANTIGRAVITY_HOME;
+			}
+		});
+	}
+
+	const unified = (token: string): Record<string, unknown> => ({
+		token: {
+			access_token: token,
+			token_type: 'Bearer',
+			refresh_token: `${token}-renew`,
+			expiry: '2099-01-01T00:00:00Z',
+		},
+		auth_method: 'consumer',
+		unified: true,
+		id_token_email: 'someone@example.com',
+	});
+
+	test('is read from its own item, which is what a unified agent signs in with', async () => {
+		await withKeychain(async (keychain) => {
+			await keychain.put('antigravity-unified', unified('access-u'));
+			expect(await new AntigravityProvider().readAgentCredential()).toEqual(unified('access-u'));
+		});
+	});
+
+	test('is read over an older login left in the other item', async () => {
+		await withKeychain(async (keychain) => {
+			await keychain.put('antigravity', login('2099-01-01T00:00:00Z'));
+			await keychain.put('antigravity-unified', unified('access-u'));
+			expect(await new AntigravityProvider().readAgentCredential()).toEqual(unified('access-u'));
+		});
+	});
+
+	test('an older login is still read when there is no unified one', async () => {
+		await withKeychain(async (keychain) => {
+			await keychain.put('antigravity', login('2099-01-01T00:00:00Z'));
+			expect(await new AntigravityProvider().readAgentCredential()).toEqual(
+				login('2099-01-01T00:00:00Z'),
+			);
+		});
+	});
+
+	test('a switch puts the login in the unified item, leaving the older one as it was', async () => {
+		await withKeychain(async (keychain) => {
+			await keychain.put('antigravity', login('2099-01-01T00:00:00Z'));
+			await keychain.put('antigravity-unified', unified('access-u'));
+			const provider = new AntigravityProvider();
+			await provider.writeAgentCredential(unified('access-v'));
+			expect(await keychain.read('antigravity-unified')).toEqual(unified('access-v'));
+			expect(await keychain.read('antigravity')).toEqual(login('2099-01-01T00:00:00Z'));
+			expect(await provider.readAgentCredential()).toEqual(unified('access-v'));
+		});
+	});
+
+	test('a Mac that signed in the unified way gets the unified item, even while it holds no login', async () => {
+		await withKeychain(async (keychain) => {
+			await writeFile(join(keychain.home, 'antigravity-unified-session'), '');
+			await new AntigravityProvider().writeAgentCredential(login('2099-01-01T00:00:00Z'));
+			expect(await keychain.items()).toEqual(['antigravity-unified']);
+		});
+	});
+
+	test('a Mac still on the older sign-in keeps getting the older item', async () => {
+		await withKeychain(async (keychain) => {
+			await keychain.put('antigravity', login('2099-01-01T00:00:00Z'));
+			await new AntigravityProvider().writeAgentCredential(unified('access-v'));
+			expect(await keychain.items()).toEqual(['antigravity']);
+			expect(await keychain.read('antigravity')).toEqual(unified('access-v'));
+		});
+	});
+
+	test('with nothing signed in, a login goes back where it came from', async () => {
+		await withKeychain(async (keychain) => {
+			await new AntigravityProvider().writeAgentCredential(unified('access-v'));
+			expect(await keychain.items()).toEqual(['antigravity-unified']);
+		});
+		await withKeychain(async (keychain) => {
+			await new AntigravityProvider().writeAgentCredential(login('2099-01-01T00:00:00Z'));
+			expect(await keychain.items()).toEqual(['antigravity']);
+		});
+	});
+
+	test('is stored behind the same prefix the agent writes', async () => {
+		await withKeychain(async (keychain) => {
+			await keychain.put('antigravity-unified', unified('access-u'));
+			await new AntigravityProvider().writeAgentCredential(unified('access-v'));
+			const raw = await Bun.file(
+				join(process.env.HOTSEAT_TEST_KEYCHAIN ?? '', 'gemini', 'antigravity-unified'),
+			).text();
+			expect(raw.startsWith('go-keyring-base64:')).toBe(true);
+		});
+	});
+
+	test('the command that stores it names the unified item', () => {
+		expect(keychainCommand('ab', 'antigravity-unified')).toBe(
+			'add-generic-password -U -a "antigravity-unified" -s "gemini" -X ab\n',
+		);
 	});
 });

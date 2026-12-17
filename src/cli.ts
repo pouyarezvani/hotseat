@@ -31,11 +31,12 @@ import { useLimitReset } from './core/limit-resets.ts';
 import { readEvents } from './core/log.ts';
 import { listMappings, mappingFor, removeMapping, setMapping } from './core/mappings.ts';
 import {
+	fallbackAgentPath,
 	findApp,
-	installLoginItem,
 	isRunning,
 	loginItemStatus,
 	removeLoginItem,
+	startAtLogin,
 	startMenuBar,
 	stopMenuBar,
 } from './core/menubar.ts';
@@ -162,6 +163,16 @@ async function status(json: boolean, force: boolean): Promise<number> {
  * for. `--auto` is how the menu bar app starts an install by itself: it
  * follows the setting, and waits after one that failed.
  */
+/** Whether the menu bar app is running, or starts within `ms`. */
+async function runningWithin(ms: number): Promise<boolean> {
+	const deadline = Date.now() + ms;
+	for (;;) {
+		if (await isRunning()) return true;
+		if (Date.now() >= deadline) return false;
+		await Bun.sleep(250);
+	}
+}
+
 async function update(rest: readonly string[]): Promise<number> {
 	const json = rest.includes('--json');
 	if (rest.includes('--check')) {
@@ -752,8 +763,16 @@ export async function main(argv: readonly string[]): Promise<number> {
 				}
 				if (rest[0] === 'install') {
 					await stopMenuBar();
-					const status = await installLoginItem(app);
-					if (status === 'requires approval') {
+					const atLogin = await startAtLogin(app);
+					// Registering may start the app itself; otherwise it is opened again here.
+					if (!(await runningWithin(3_000))) await startMenuBar(app);
+					if (atLogin.fallback) {
+						note(
+							`macOS would not add the login item (${atLogin.fallback}), so a launch agent starts Hotseat at login instead: ${fallbackAgentPath()}`,
+						);
+						return 0;
+					}
+					if (atLogin.status === 'requires approval') {
 						note(
 							'allow Hotseat in System Settings > General > Login Items & Extensions, and it will start when you log in',
 						);

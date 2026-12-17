@@ -3,6 +3,7 @@ import {
 	isRunning,
 	loginItemStatus,
 	removeLoginItem,
+	startAtLogin,
 	startMenuBar,
 	stopMenuBar,
 } from '../../src/core/menubar.ts';
@@ -14,6 +15,7 @@ const options = within ? { answerWithinMs: Number(within) } : {};
 if (!app) throw new Error('give a step and an app');
 const steps: Record<string, () => Promise<unknown>> = {
 	install: () => installLoginItem(app, options),
+	'at-login': () => startAtLogin(app, options),
 	remove: () => removeLoginItem(app, options),
 	status: () => loginItemStatus(app, options),
 	running: () => isRunning(),

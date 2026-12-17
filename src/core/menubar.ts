@@ -1,4 +1,4 @@
-import { realpath, rm } from 'node:fs/promises';
+import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 
@@ -132,6 +132,52 @@ async function removeLegacyAgent(): Promise<boolean> {
 	return true;
 }
 
+/**
+ * The launch agent hotseat writes itself when macOS will not take the login
+ * item the app carries, so Hotseat still starts at login.
+ */
+const FALLBACK_AGENT_LABEL = 'dev.hotseat.login-fallback';
+
+export function fallbackAgentPath(): string {
+	return join(homedir(), 'Library', 'LaunchAgents', `${FALLBACK_AGENT_LABEL}.plist`);
+}
+
+function xmlText(value: string): string {
+	return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/** A launch agent that opens the app once, at login, in the desktop session. */
+export function fallbackAgentPlist(app: string): string {
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>${FALLBACK_AGENT_LABEL}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>${xmlText(join(app, 'Contents', 'MacOS', 'Hotseat'))}</string>
+	</array>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><false/>
+	<key>ProcessType</key><string>Interactive</string>
+	<key>LimitLoadToSessionType</key><string>Aqua</string>
+</dict>
+</plist>
+`;
+}
+
+/** Unloads and deletes the fallback launch agent, and says whether there was one. */
+async function removeFallbackAgent(): Promise<boolean> {
+	const path = fallbackAgentPath();
+	if (!(await Bun.file(path).exists())) return false;
+	await Bun.spawn(
+		['launchctl', 'bootout', `gui/${process.getuid?.() ?? 501}/${FALLBACK_AGENT_LABEL}`],
+		{ stdout: 'ignore', stderr: 'ignore' },
+	).exited;
+	await rm(path, { force: true });
+	return true;
+}
+
 /** How long the app gets to answer a login-item request. */
 const ANSWER_WITHIN_MS = 20_000;
 
@@ -202,23 +248,62 @@ export async function installLoginItem(app: string, options: AskOptions = {}): P
 	return state;
 }
 
+/** How Hotseat was set to start at login, and why not through its login item when it was not. */
+export interface AtLogin {
+	status: string;
+	/** What macOS said when it would not take the login item, and a launch agent was written instead. */
+	fallback?: string;
+}
+
+/**
+ * Starts the app at every login: through the login item the app carries, or,
+ * when macOS will not take that, through a launch agent in
+ * ~/Library/LaunchAgents that opens the app. An app too old to answer is
+ * refused before anything is written.
+ */
+export async function startAtLogin(app: string, options: AskOptions = {}): Promise<AtLogin> {
+	await assertCurrent(app);
+	try {
+		const status = await installLoginItem(app, options);
+		await removeFallbackAgent();
+		return { status };
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error);
+		const path = fallbackAgentPath();
+		await mkdir(dirname(path), { recursive: true });
+		await writeFile(path, fallbackAgentPlist(app), { mode: 0o644 });
+		await removeLegacyAgent();
+		return { status: 'enabled', fallback: reason };
+	}
+}
+
+/** Whether the app answered that its login item is set up, or waits for approval. */
+function isOn(status: string): boolean {
+	return status === 'enabled' || status === 'requires approval';
+}
+
 /**
  * Stops the app starting at login, and says whether it had been set to. A
- * loose launch agent left by an earlier version is removed only once the app
- * has answered.
+ * loose launch agent left by an earlier version, or one written in place of
+ * the login item, is removed only once the app has answered.
  */
 export async function removeLoginItem(app: string, options: AskOptions = {}): Promise<boolean> {
 	await assertCurrent(app);
 	const before = await askApp(app, 'status', options);
-	if (before !== 'off') await askApp(app, 'off', options);
+	if (isOn(before)) await askApp(app, 'off', options);
 	const legacy = await removeLegacyAgent();
-	return legacy || before !== 'off';
+	const fallback = await removeFallbackAgent();
+	return legacy || fallback || isOn(before);
 }
 
 export async function loginItemStatus(app: string, options: AskOptions = {}): Promise<string> {
 	await assertCurrent(app);
 	const status = await askApp(app, 'status', options);
-	if (status === 'off' && (await Bun.file(legacyAgentPath()).exists())) {
+	if (isOn(status)) return status;
+	if (await Bun.file(fallbackAgentPath()).exists()) {
+		return `enabled through a launch agent, ${fallbackAgentPath()}, since macOS would not take the login item`;
+	}
+	if (await Bun.file(legacyAgentPath()).exists()) {
 		return 'enabled by an older launch agent - run hotseat menubar install to update it';
 	}
 	return status;

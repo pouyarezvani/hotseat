@@ -209,6 +209,81 @@ describe('an app that cannot do this', () => {
 	});
 });
 
+describe('when macOS will not take the login item', () => {
+	/** An app whose login item macOS has no record of, and which it refuses to add. */
+	async function refusingApp(): Promise<void> {
+		await script(
+			join(app, 'Contents', 'MacOS', 'Hotseat'),
+			[
+				`echo "app $*" >> ${calls}`,
+				'if [ "$2" = on ]; then echo "The operation couldn’t be completed. Operation not permitted" >&2; exit 1; fi',
+				'echo "not found"',
+			].join('\n'),
+		);
+	}
+
+	const fallback = (): string =>
+		join(home, 'Library', 'LaunchAgents', 'dev.hotseat.login-fallback.plist');
+
+	test('a launch agent of its own opens the app at login instead, and says why', async () => {
+		await refusingApp();
+		const { result, code } = await run('at-login');
+		expect(code).toBe(0);
+		expect(result).toEqual({
+			status: 'enabled',
+			fallback: 'The operation couldn’t be completed. Operation not permitted',
+		});
+		const plist = await Bun.file(fallback()).text();
+		expect(plist).toContain('<string>dev.hotseat.login-fallback</string>');
+		expect(plist).toContain(`<string>${join(app, 'Contents', 'MacOS', 'Hotseat')}</string>`);
+		expect(plist).toContain('<key>RunAtLoad</key><true/>');
+		expect(plist).toContain('<key>LimitLoadToSessionType</key><string>Aqua</string>');
+	});
+
+	test('it takes the place of an older loose launch agent, so only one copy starts', async () => {
+		await refusingApp();
+		const legacy = await olderAgent();
+		await run('at-login');
+		expect(await Bun.file(legacy).exists()).toBe(false);
+		expect(await Bun.file(fallback()).exists()).toBe(true);
+	});
+
+	test('its status says Hotseat starts at login through that agent, not that it is not found', async () => {
+		await refusingApp();
+		expect((await run('status')).result).toBe('not found');
+		await run('at-login');
+		expect((await run('status')).result).toBe(
+			`enabled through a launch agent, ${fallback()}, since macOS would not take the login item`,
+		);
+	});
+
+	test('once the login item is taken, the agent is removed, so the app starts once', async () => {
+		await refusingApp();
+		await run('at-login');
+		await fakeApp();
+		const { result } = await run('at-login');
+		expect(result).toEqual({ status: 'enabled' });
+		expect(await Bun.file(fallback()).exists()).toBe(false);
+	});
+
+	test('turning it off removes the agent, and counts it as having been on, without asking macOS to remove what it has no record of', async () => {
+		await refusingApp();
+		await run('at-login');
+		expect((await run('remove')).result).toBe(true);
+		expect(await Bun.file(fallback()).exists()).toBe(false);
+		expect((await recorded()).filter((line) => line.startsWith('app'))).toEqual([
+			'app --login-item on',
+			'app --login-item status',
+		]);
+	});
+
+	test('an app too old to answer gets no agent either', async () => {
+		await rm(join(app, 'Contents', 'Library'), { recursive: true, force: true });
+		expect((await run('at-login')).code).not.toBe(0);
+		expect(await Bun.file(fallback()).exists()).toBe(false);
+	});
+});
+
 describe('reporting an older login item', () => {
 	test('one still started by the older loose launch agent is reported as such, not as off', async () => {
 		await olderAgent();

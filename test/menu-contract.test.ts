@@ -466,6 +466,20 @@ describe('the app keeps its login item working', () => {
 		expect(on.indexOf('waitFor')).toBeLessThan(on.indexOf('try service.register()'));
 	});
 
+	test('only a login item macOS has a record of is removed, since removing one it has none of is refused', () => {
+		expect(loginItem).toContain(
+			'service.status == .enabled || service.status == .requiresApproval',
+		);
+		expect(loginItem).not.toContain('service.status != .notRegistered');
+		const on = loginItem.slice(loginItem.indexOf('case "on":'), loginItem.indexOf('case "off":'));
+		expect(on.indexOf('if isRegistered {')).toBeLessThan(on.indexOf('service.unregister'));
+		const off = loginItem.slice(
+			loginItem.indexOf('case "off":'),
+			loginItem.indexOf('case "status":'),
+		);
+		expect(off).toContain('if isRegistered { try service.unregister() }');
+	});
+
 	test('a login item turned off in System Settings is reported as needing approval, not as a failure', () => {
 		expect(loginItem).toContain('kSMErrorLaunchDeniedByUser');
 		expect(loginItem).toContain('service.status == .requiresApproval');

@@ -516,6 +516,13 @@ hotseat menubar stop       # close it
 hotseat menubar uninstall  # stop it starting at login
 ```
 
+Starting at login goes through the login item the app carries, which macOS
+lists under the app's name in Login Items. Should macOS refuse to add it,
+`hotseat menubar install` writes a launch agent instead,
+`~/Library/LaunchAgents/dev.hotseat.login-fallback.plist`, which opens the app
+at login; `hotseat menubar status` says which of the two is in use, and the
+agent is removed once the login item is added or `uninstall` is run.
+
 ## Development
 
 ```sh

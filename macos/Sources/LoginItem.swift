@@ -5,6 +5,13 @@ import ServiceManagement
 enum LoginItem {
 	static let service = SMAppService.agent(plistName: "dev.hotseat.login.plist")
 
+	/// Whether macOS holds a registration of the item to remove. One it has no
+	/// record of, which it reports as not found, cannot be unregistered: macOS
+	/// refuses that as an operation not permitted.
+	static var isRegistered: Bool {
+		service.status == .enabled || service.status == .requiresApproval
+	}
+
 	/// Handles `--login-item on|off|status`: prints the resulting state and
 	/// returns the exit status. Turning it on always registers afresh, once any
 	/// earlier registration has finished stopping. A login item turned off in
@@ -13,7 +20,7 @@ enum LoginItem {
 		do {
 			switch request {
 			case "on":
-				if service.status != .notRegistered {
+				if isRegistered {
 					let outcome = Outcome()
 					service.unregister { error in outcome.finish(error) }
 					guard waitFor({ outcome.isDone }) else {
@@ -21,11 +28,11 @@ enum LoginItem {
 							domain: "Hotseat", code: 1,
 							userInfo: [NSLocalizedDescriptionKey: "macOS did not finish removing the earlier login item"])
 					}
-					if let error = outcome.error { throw error }
+					if let error = outcome.error, isRegistered { throw error }
 				}
 				try service.register()
 			case "off":
-				if service.status != .notRegistered { try service.unregister() }
+				if isRegistered { try service.unregister() }
 			case "status":
 				break
 			default:

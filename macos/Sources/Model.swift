@@ -111,6 +111,9 @@ struct Account: Decodable {
 	let alias: String?
 	let plan: String?
 	let disabled: Bool
+	/// Switch away from this account once any of its limits reaches this, in
+	/// place of the general and per-window limits. nil means those apply.
+	let switchAt: Double?
 	let usage: UsageSnapshot?
 
 	/// An account with a sliver of quota left is not worth switching to: it would

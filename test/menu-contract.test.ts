@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { coerce, isSettingKey, SETTING_KEYS } from '../src/core/settings.ts';
+import { coerce, isSettingKey, SETTING_KEYS, SWITCH_LIMIT } from '../src/core/settings.ts';
 import { PROVIDER_IDS } from '../src/core/types.ts';
 
 const ROOT = join(import.meta.dir, '..');
@@ -109,6 +109,29 @@ describe('the menu only asks for commands the CLI has', () => {
 			if (!key || !value || !isSettingKey(key)) continue;
 			expect(() => coerce(key, value)).not.toThrow();
 		}
+	});
+
+	test('every limit the menu offers one account is one the CLI will accept', () => {
+		const match = /accountLimitChoices: \[Int\] = \[([^\]]+)\] \+ Array\((\d+)\.\.\.(\d+)\)/.exec(
+			menu,
+		);
+		expect(match).not.toBeNull();
+		const [, list = '', from = '0', to = '0'] = match ?? [];
+		const offered = [
+			...list.split(',').map((part) => Number(part.trim())),
+			...Array.from({ length: Number(to) - Number(from) + 1 }, (_, i) => Number(from) + i),
+		];
+		expect(offered.length).toBeGreaterThan(5);
+		for (const value of offered) {
+			expect(value).toBeGreaterThanOrEqual(SWITCH_LIMIT.min);
+			expect(value).toBeLessThanOrEqual(SWITCH_LIMIT.max);
+		}
+	});
+
+	test("an account's own limit is set through switch-at, and taken off with --unset", () => {
+		expect(app).toMatch(
+			/perform\(\["switch-at", provider, "id:\\\(account\.id\)", percent \?\? "--unset"\]\)/,
+		);
 	});
 
 	test('every service the menu names is a real service', () => {

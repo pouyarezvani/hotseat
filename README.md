@@ -325,6 +325,7 @@ Add `--json` to `status`, `title` or `history` for machine-readable output.
 | `hotseat disable <service> <account>` | skip it when switching automatically |
 | `hotseat enable <service> <account>` | include it again |
 | `hotseat rename <service> <account> <name>` | give it a short name |
+| `hotseat switch-at <service> <account> <percent>` | switch away from it at a limit of its own; `--unset` for the general one |
 | `hotseat use-reset <service> <account> [reset-id...]` | spend one of its free limit resets |
 | `hotseat move <service> <account> <number>` | change its number |
 | `hotseat swap <service> <a> <b>` | exchange two accounts' numbers |
@@ -373,6 +374,11 @@ An export contains live logins. Keep it private and delete it when done.
 | `autoUpdate` | `true` | install a newer release of Hotseat by itself; see [Updates](#updates) |
 
 Values are bounded, because a bad one breaks something concrete.
+
+One account can also have a limit of its own, which replaces every limit above
+for that account: `hotseat switch-at claude work 70`, or **Switching per
+account** in the menu bar's settings. It is kept in `accounts.json` as
+`switchAt`, 50 to 99.
 
 ## How it works
 

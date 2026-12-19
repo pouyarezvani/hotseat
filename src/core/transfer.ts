@@ -113,6 +113,7 @@ export async function importAccounts(path: string): Promise<number> {
 					...(typeof record.plan === 'string' && record.plan.length > 0
 						? { plan: record.plan }
 						: {}),
+					...(typeof record.switchAt === 'number' ? { switchAt: record.switchAt } : {}),
 					...(saved ? { login: structuredClone(saved) } : {}),
 					...(typeof record.inUseFrom === 'string' ? { inUseFrom: record.inUseFrom } : {}),
 					...(typeof record.renewedFrom === 'string' ? { renewedFrom: record.renewedFrom } : {}),

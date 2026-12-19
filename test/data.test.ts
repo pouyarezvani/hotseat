@@ -352,6 +352,23 @@ describe('moving between machines', () => {
 		});
 	});
 
+	test('an account keeps a limit of its own across machines', async () => {
+		const file = await scratchFile('accounts.json');
+		await withHome(async () => {
+			const account = await add('one@example.com');
+			await updateRegistry((registry) => {
+				const record = registry.accounts.find((entry) => entry.id === account.id);
+				if (record) record.switchAt = 75;
+			});
+			await storeCredential(account, credential('abc'));
+			await exportAccounts(file);
+		});
+		await withHome(async () => {
+			await importAccounts(file);
+			expect(accountsFor(await loadRegistry(), 'claude')[0]?.switchAt).toBe(75);
+		});
+	});
+
 	test('importing twice does not duplicate an account', async () => {
 		const file = await scratchFile('accounts.json');
 		await withHome(async () => {

@@ -27,7 +27,7 @@ let panelBoard = boardFor("""
 {"version":1,"updatedAt":"2026-09-16T12:00:00Z","services":{"codex":{"level":"major","summary":"Major outage: Elevated errors","url":"https://status.openai.com","checkedAt":"x","scoped":false},"grok":{"level":"minor","summary":"A small thing elsewhere","url":"u","checkedAt":"x","scoped":false},"claude":{"level":"ok","summary":"Claude Code is operational","url":"https://status.claude.com","checkedAt":"x"}},"providers":{
 "claude":{"activeAccountId":"a","accounts":[
 {"id":"a","email":"someone@example.com","slot":1,"plan":"max","disabled":false,"usage":{"fetchedAt":"2026-09-16T12:00:00Z","windows":[{"key":"five_hour","label":"5h","percent":13,"resetsAt":"2099-01-01T00:00:00Z","fullAt":"2098-12-31T22:00:00Z","trend":[0,2,5,5,9,13]},{"key":"weekly","label":"week","percent":97,"trend":[40,55,70,82,90,97]},{"key":"weekly_scoped:fable","label":"Fable","percent":70}],"limitResets":[{"id":"w","title":"Weekly reset","clears":["week","Fable"],"expiresAt":"2099-12-10T22:00:00.000Z","detail":"One full limit reset"},{"id":"f","title":"Fable reset","clears":["Fable"],"givesBack":"week","expiresAt":"2099-03-09T07:59:00.000Z"},{"id":"x","title":"Odd reset","clears":"not a list","left":"two","blocked":"cooling down after the last one"}]}},
-{"id":"b","email":"other@example.com","slot":2,"disabled":false,"usage":{"fetchedAt":"2026-09-16T12:00:00Z","windows":[{"key":"weekly","label":"week","percent":4}]}},
+{"id":"b","email":"other@example.com","slot":2,"disabled":false,"switchAt":85,"usage":{"fetchedAt":"2026-09-16T12:00:00Z","windows":[{"key":"weekly","label":"week","percent":4}]}},
 {"id":"c","email":"off@example.com","slot":3,"disabled":true,"usage":{"fetchedAt":"2026-09-16T12:00:00Z","windows":[],"error":"could not read usage"}}]},
 "codex":{"activeAccountId":"d","accounts":[
 {"id":"d","email":"someone@example.com","slot":1,"disabled":false,"usage":{"fetchedAt":"2026-09-16T12:00:00Z","windows":[{"key":"primary","label":"week","percent":7}],"limitResets":[{"id":"c1","title":"Full reset","clears":["week"],"expiresAt":"2099-12-01T22:47:59.873Z"}]}}]},
@@ -98,6 +98,10 @@ let pages: [(String, (PanelModel) -> Void, Bool)] = [
 		model.page = .settings
 		model.openPicker = "autoThresholdPercent"
 	}, true),
+	("account-limit", { model in
+		model.page = .settings
+		model.openPicker = "switchAt|claude|a"
+	}, true),
 	("history", { model in
 		model.page = .history
 		model.history = [
@@ -132,6 +136,9 @@ for (name, configure, dark) in pages {
 check(
 	"an open picker shows its choices under it, and a closed one takes no room for them",
 	(heights["picker"] ?? 0) > (heights["settings"] ?? 0), "\(heights)")
+check(
+	"an account's own limit opens its choices under it too",
+	(heights["account-limit"] ?? 0) > (heights["settings"] ?? 0), "\(heights)")
 check(
 	"a newer release shows above the accounts, and the settings say what is installed",
 	(heights["update"] ?? 0) > (heights["accounts"] ?? 0) && (heights["update-settings"] ?? 0) > 0, "\(heights)")
@@ -262,6 +269,9 @@ check(
 // missing and extra keys.
 
 print("decoding")
+check(
+	"an account's own limit is read, and one without stays on the general limits",
+	panelBoard.providers["claude"]?.accounts.map(\.switchAt) == [nil, 85, nil])
 let sparse = """
 {"version":1,"updatedAt":"2026-09-16T12:00:00Z","providers":{"claude":{"accounts":[]},"codex":{"accounts":[]}},"settings":{"titleCompact":true,"someFutureKey":42}}
 """.data(using: .utf8)!

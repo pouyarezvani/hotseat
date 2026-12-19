@@ -326,6 +326,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 			setEnabled: { [weak self] provider, account, enabled in
 				self?.perform([enabled ? "enable" : "disable", provider, "id:\(account.id)"])
 			},
+			setSwitchAt: { [weak self] provider, account, percent in
+				self?.perform(["switch-at", provider, "id:\(account.id)", percent ?? "--unset"])
+			},
 			remove: { [weak self] provider, account in self?.remove(provider: provider, account: account) },
 			useReset: { [weak self] provider, account, reset in
 				self?.useReset(provider: provider, account: account, reset: reset)

@@ -60,6 +60,10 @@ const GROUPS: Group[] = [
 			},
 			{ usage: 'rename <service> <account> <name>', what: 'give it a short name' },
 			{
+				usage: 'switch-at <service> <account> <percent>',
+				what: 'switch away from it at a limit of its own; --unset for the general one',
+			},
+			{
 				usage: 'use-reset <service> <account> [reset-id...]',
 				what: 'spend one of its free limit resets, the first usable one unless named',
 			},

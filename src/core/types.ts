@@ -11,6 +11,11 @@ export interface AccountRecord {
 	alias?: string;
 	plan?: string;
 	disabled: boolean;
+	/**
+	 * Switch away from this account once any of its limits passes this share,
+	 * in place of the general and per-window limits. Absent means those apply.
+	 */
+	switchAt?: number;
 	addedAt: string;
 	lastActivatedAt?: string;
 	/** The saved login: tokens and what the sign-in granted. Absent until saved. */

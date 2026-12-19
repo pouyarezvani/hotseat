@@ -111,11 +111,25 @@ export function isFiveHourWindow(window: Pick<UsageWindow, 'key' | 'label' | 'sp
 	return window.key === 'five_hour' || (!isModelWindow(window) && !isWeeklyWindow(window));
 }
 
-/** The limit that applies to one window: its own, when set, else the general one. */
+/** The limit an account is switched away at: its own, when it has one, else the general one. */
+export function accountThreshold(
+	account: Pick<AccountState, 'switchAt'> | undefined,
+	settings: PolicySettings,
+): number {
+	return account?.switchAt ?? settings.thresholdPercent;
+}
+
+/**
+ * The limit that applies to one window. An account with a limit of its own is
+ * held to it on every window; otherwise the window's own, when set, else the
+ * general one.
+ */
 export function windowThreshold(
 	window: Pick<UsageWindow, 'key' | 'label' | 'span'>,
 	settings: PolicySettings,
+	account?: Pick<AccountState, 'switchAt'>,
 ): number {
+	if (account?.switchAt !== undefined) return account.switchAt;
 	if (isModelWindow(window)) return settings.thresholdPercent;
 	if (isWeeklyWindow(window)) return settings.thresholdWeekly || settings.thresholdPercent;
 	if (isFiveHourWindow(window)) return settings.thresholdFiveHour || settings.thresholdPercent;
@@ -157,7 +171,7 @@ export function tightest(
 	let best: { window: UsageWindow; threshold: number } | undefined;
 	for (const window of relevantWindows(account, settings.modelLimits)) {
 		if (isForgiven(window, forgiven)) continue;
-		const threshold = windowThreshold(window, settings);
+		const threshold = windowThreshold(window, settings, account);
 		if (!best || window.percent - threshold > best.window.percent - best.threshold)
 			best = { window, threshold };
 	}
@@ -170,7 +184,7 @@ export function windowsOverThreshold(
 	settings: PolicySettings,
 ): ForgivenWindow[] {
 	return relevantWindows(account, settings.modelLimits)
-		.filter((window) => window.percent >= windowThreshold(window, settings))
+		.filter((window) => window.percent >= windowThreshold(window, settings, account))
 		.map((window) => ({
 			key: window.key,
 			...(window.resetsAt ? { resetsAt: window.resetsAt } : {}),
@@ -354,7 +368,7 @@ export function leftAccountRecovered(
 			: leftHeadroom == null && leftRecovery == null;
 
 	if (isFailoverSnapshot) {
-		if (h !== undefined && h > 100 - settings.thresholdPercent) return true;
+		if (h !== undefined && h > 100 - accountThreshold(barred, settings)) return true;
 		const peerRecovery = barred
 			? bindingRecoveryAt(barred, settings.modelLimits, now)
 			: Number.POSITIVE_INFINITY;
@@ -369,7 +383,7 @@ export function leftAccountRecovered(
 	if (h !== undefined) {
 		if (activeHeadroom !== undefined) {
 			if (h > activeHeadroom * HORIZON_HEADROOM_RATIO + SPENT_HEADROOM_PCT) return true;
-		} else if (h > 100 - settings.thresholdPercent) {
+		} else if (h > 100 - accountThreshold(barred, settings)) {
 			return true;
 		}
 	}
@@ -420,7 +434,7 @@ export function noReturnAccount(
 	if (leftHeadroom !== undefined) {
 		if (activeHeadroom !== undefined) {
 			if (leftHeadroom >= activeHeadroom * HORIZON_HEADROOM_RATIO) return undefined;
-		} else if (leftHeadroom > 100 - settings.thresholdPercent) {
+		} else if (leftHeadroom > 100 - accountThreshold(barred, settings)) {
 			return undefined;
 		}
 	}
@@ -508,7 +522,7 @@ export function rankCandidates(input: RankInput): AccountState[] {
 				// Everywhere is over a limit, but a full 5-hour window is still
 				// no place to land: it would refuse the very next turn.
 				const short = relevantWindows(candidate, models).find(isFiveHourWindow);
-				if (short && short.percent >= windowThreshold(short, settings)) continue;
+				if (short && short.percent >= windowThreshold(short, settings, candidate)) continue;
 				// Everywhere is over the threshold, so "healthy" has no answer and
 				// the question becomes which account comes back first.
 				byRecovery = recoveryIsUseful(

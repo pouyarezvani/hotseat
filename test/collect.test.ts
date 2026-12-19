@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
 	ACTIVE_CALM_MS,
+	ACTIVE_URGENT_MS,
 	CANDIDATE_MS,
 	collectState,
 	PLAN_RECHECK_MS,
@@ -113,6 +114,22 @@ describe('reading every account', () => {
 			await collectState({ providers, now: later + 10_000 });
 			await collectState({ providers, now: later + 20_000 });
 			expect(providers.claude.calls.fetchUsage).toBe(reads);
+		});
+	});
+
+	test('the account in use is read often once it nears its own limit, not only the general one', async () => {
+		await withHome(async () => {
+			const { providers, a } = await world();
+			await collectState({ providers, now: T });
+			const reads = providers.claude.calls.fetchUsage;
+			await collectState({ providers, now: T + ACTIVE_URGENT_MS + 1 });
+			expect(providers.claude.calls.fetchUsage).toBe(reads);
+			await updateRegistry((registry) => {
+				const record = registry.accounts.find((entry) => entry.id === a.id);
+				if (record) record.switchAt = 60;
+			});
+			await collectState({ providers, now: T + ACTIVE_URGENT_MS + 2 });
+			expect(providers.claude.calls.fetchUsage).toBe(reads + 1);
 		});
 	});
 

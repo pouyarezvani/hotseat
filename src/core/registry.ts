@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { credentialFromToken } from '../providers/claude/index.ts';
 import { acquireLock, readJson, writeJsonAtomic } from './fs.ts';
 import { hotseatHome, registryPath, vaultDir } from './paths.ts';
+import { SWITCH_LIMIT } from './settings.ts';
 import {
 	type AccountRecord,
 	type Credential,
@@ -67,6 +68,11 @@ function readEntry(
 	const login = readLogin(entry.login, entry.provider);
 	if (typeof entry.login === 'string' && login) changed = true;
 	if (entry.login !== undefined && !login) changed = true;
+	const switchAt =
+		typeof entry.switchAt === 'number' && Number.isFinite(entry.switchAt)
+			? Math.min(SWITCH_LIMIT.max, Math.max(SWITCH_LIMIT.min, entry.switchAt))
+			: undefined;
+	if (switchAt !== entry.switchAt) changed = true;
 	const record: AccountRecord = {
 		id,
 		provider: entry.provider,
@@ -76,6 +82,7 @@ function readEntry(
 		addedAt,
 		...(typeof entry.alias === 'string' && entry.alias.length > 0 ? { alias: entry.alias } : {}),
 		...(typeof entry.plan === 'string' && entry.plan.length > 0 ? { plan: entry.plan } : {}),
+		...(switchAt !== undefined ? { switchAt } : {}),
 		...(typeof entry.lastActivatedAt === 'string'
 			? { lastActivatedAt: entry.lastActivatedAt }
 			: {}),
@@ -286,6 +293,27 @@ export function removeAccount(registry: Registry, id: string): AccountRecord | u
  * for an account number, and two accounts with one name could not be told
  * apart, so both are refused.
  */
+/** Gives one account a limit of its own to switch at, or takes it off with undefined. */
+export function setSwitchAt(
+	registry: Registry,
+	id: string,
+	percent: number | undefined,
+): AccountRecord {
+	const record = registry.accounts.find((entry) => entry.id === id);
+	if (!record) throw new Error('that account is no longer in accounts.json');
+	if (percent === undefined) {
+		delete record.switchAt;
+		return record;
+	}
+	if (!Number.isFinite(percent) || percent < SWITCH_LIMIT.min || percent > SWITCH_LIMIT.max) {
+		throw new Error(
+			`an account's limit is ${SWITCH_LIMIT.min} to ${SWITCH_LIMIT.max} percent, or --unset to use the general one`,
+		);
+	}
+	record.switchAt = percent;
+	return record;
+}
+
 export function setAlias(registry: Registry, id: string, alias: string | undefined): AccountRecord {
 	const record = registry.accounts.find((entry) => entry.id === id);
 	if (!record) throw new Error('that account is no longer in accounts.json');

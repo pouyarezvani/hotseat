@@ -49,6 +49,7 @@ import {
 	migrateVault,
 	removeAccount,
 	setAlias,
+	setSwitchAt,
 	updateRegistry,
 } from './core/registry.ts';
 import { serviceStatuses } from './core/service-status.ts';
@@ -657,6 +658,21 @@ export async function main(argv: readonly string[]): Promise<number> {
 				);
 				return 0;
 			}
+			case 'switch-at': {
+				const providerId = parseProvider(rest[0]);
+				const account = await resolve(providerId, rest[1]);
+				const raw = rest[2];
+				if (raw === undefined) throw new Error('switch-at needs a percent, such as 80, or --unset');
+				const percent = raw === '--unset' ? undefined : Number(raw.replace(/%$/, ''));
+				await updateRegistry((registry) => setSwitchAt(registry, account.id, percent));
+				await publishState();
+				success(
+					percent === undefined
+						? `${account.email} switches at the general limit again`
+						: `${account.email} switches once any of its limits reaches ${percent}%`,
+				);
+				return 0;
+			}
 			case 'remove': {
 				const providerId = parseProvider(rest[0]);
 				const account = await resolve(providerId, rest[1]);
@@ -719,7 +735,8 @@ export async function main(argv: readonly string[]): Promise<number> {
 				for (const providerId of PROVIDER_IDS) {
 					for (const account of accountsFor(registry, providerId)) {
 						const active = registry.active[providerId] === account.id ? '*' : ' ';
-						const state = account.disabled ? ' (disabled)' : '';
+						const own = account.switchAt !== undefined ? ` (switches at ${account.switchAt}%)` : '';
+						const state = `${own}${account.disabled ? ' (disabled)' : ''}`;
 						process.stdout.write(
 							`${active} ${providerId} ${account.slot}  ${account.alias ?? account.email}${state}\n`,
 						);

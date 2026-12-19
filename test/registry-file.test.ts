@@ -3,7 +3,13 @@ import { mkdir, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { collectState } from '../src/core/collect.ts';
 import { registryPath, vaultDir } from '../src/core/paths.ts';
-import { loadRegistry, migrateVault, updateRegistry, upsertAccount } from '../src/core/registry.ts';
+import {
+	loadRegistry,
+	migrateVault,
+	setSwitchAt,
+	updateRegistry,
+	upsertAccount,
+} from '../src/core/registry.ts';
 import { loadCredential, storeCredential } from '../src/core/vault.ts';
 import { cred, fakeProviders } from './fake-provider.ts';
 import { credential, withHome } from './helpers.ts';
@@ -169,6 +175,54 @@ describe('logins saved by an older hotseat', () => {
 			expect(await migrateVault()).toBe(0);
 			expect(await loadCredential(account)).toEqual(credential('newer'));
 			await expect(readdir(vaultDir())).rejects.toThrow();
+		});
+	});
+});
+
+describe('a limit of its own for one account', () => {
+	test('written by hand, it is kept with the account', async () => {
+		await withHome(async () => {
+			await writeFile([{ provider: 'claude', email: 'hand@example.com', switchAt: 80 }]);
+			expect((await loadRegistry()).accounts[0]?.switchAt).toBe(80);
+			expect(entry((await fileOnDisk()).accounts[0]).switchAt).toBe(80);
+		});
+	});
+
+	test('one outside 50 to 99 is brought inside, like the general limit', async () => {
+		await withHome(async () => {
+			await writeFile([
+				{ provider: 'claude', email: 'low@example.com', switchAt: 20 },
+				{ provider: 'claude', email: 'high@example.com', switchAt: 120 },
+			]);
+			const [low, high] = (await loadRegistry()).accounts;
+			expect(low?.switchAt).toBe(50);
+			expect(high?.switchAt).toBe(99);
+			expect(entry((await fileOnDisk()).accounts[0]).switchAt).toBe(50);
+		});
+	});
+
+	test('one that is not a number is dropped, so the general limit applies', async () => {
+		await withHome(async () => {
+			await writeFile([{ provider: 'claude', email: 'hand@example.com', switchAt: 'soon' }]);
+			expect((await loadRegistry()).accounts[0]?.switchAt).toBeUndefined();
+			expect('switchAt' in entry((await fileOnDisk()).accounts[0])).toBe(false);
+		});
+	});
+
+	test('it is set, refused outside 50 to 99, and taken off again', async () => {
+		await withHome(async () => {
+			const account = await updateRegistry((registry) =>
+				upsertAccount(registry, { provider: 'claude', email: 'one@example.com' }),
+			);
+			await updateRegistry((registry) => setSwitchAt(registry, account.id, 85));
+			expect((await loadRegistry()).accounts[0]?.switchAt).toBe(85);
+			await expect(
+				updateRegistry((registry) => setSwitchAt(registry, account.id, 40)),
+			).rejects.toThrow(/50 to 99/);
+			expect((await loadRegistry()).accounts[0]?.switchAt).toBe(85);
+			await updateRegistry((registry) => setSwitchAt(registry, account.id, undefined));
+			expect((await loadRegistry()).accounts[0]?.switchAt).toBeUndefined();
+			expect('switchAt' in entry((await fileOnDisk()).accounts[0])).toBe(false);
 		});
 	});
 });

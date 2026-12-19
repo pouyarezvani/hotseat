@@ -1116,7 +1116,7 @@ export async function collectState(
 							isActive,
 							usedPercent,
 							previousPercent: cached?.previousPercent,
-							thresholdPercent: settings.autoThresholdPercent,
+							thresholdPercent: record.switchAt ?? settings.autoThresholdPercent,
 						});
 				if (record.id === unconfirmedId) {
 					unconfirmed.add(record.id);

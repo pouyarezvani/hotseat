@@ -97,6 +97,9 @@ interface Bound {
 	max: number;
 }
 
+/** Where a switch may be set to happen, for every account or for one. */
+export const SWITCH_LIMIT: Bound = { min: 50, max: 99 };
+
 /**
  * Bounds exist because a value outside them breaks something concrete: a
  * threshold above 99 leaves no room to land before the limit closes, and a
@@ -104,7 +107,7 @@ interface Bound {
  * refreshed faster than once a minute anyway.
  */
 const BOUNDS: Partial<Record<keyof Settings, Bound>> = {
-	autoThresholdPercent: { min: 50, max: 99 },
+	autoThresholdPercent: SWITCH_LIMIT,
 	autoThresholdFiveHour: { min: 0, max: 99 },
 	autoThresholdWeekly: { min: 0, max: 99 },
 	autoIntervalSeconds: { min: 30, max: 3600 },

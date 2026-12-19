@@ -29,6 +29,7 @@ interface Spec {
 	weekly?: [number, number];
 	models?: Record<string, [number, number]>;
 	disabled?: boolean;
+	switchAt?: number;
 }
 
 function account(id: string, spec: Spec, slot = 1): AccountState {
@@ -64,6 +65,7 @@ function account(id: string, spec: Spec, slot = 1): AccountState {
 		slot,
 		disabled: spec.disabled ?? false,
 		addedAt: inHours(-100),
+		...(spec.switchAt !== undefined ? { switchAt: spec.switchAt } : {}),
 		usage: { fetchedAt: inHours(0), windows },
 	};
 }
@@ -959,5 +961,100 @@ describe('a limit that says how long it runs', () => {
 		expect(isWeeklyWindow({ key: 'secondary', label: 'week' })).toBe(true);
 		expect(isFiveHourWindow({ key: 'primary', label: '5h' })).toBe(true);
 		expect(isWeeklyWindow({ key: 'gemini-weekly', label: 'Gemini week' })).toBe(false);
+	});
+});
+
+describe('an account with a limit of its own', () => {
+	const settings: PolicySettings = {
+		thresholdPercent: 90,
+		thresholdFiveHour: 95,
+		thresholdWeekly: 98,
+		cooldownSeconds: 0,
+		modelLimits: ['fable'],
+		unhealthyTicks: 3,
+	};
+
+	test('it is switched away from at its own limit, lower than the general one', () => {
+		expect(
+			decideTrigger(account('x', { weekly: [72, 24], switchAt: 70 }), settings, {}, 0, NOW).trigger,
+		).toBe('proactive');
+		expect(decideTrigger(account('x', { weekly: [72, 24] }), settings, {}, 0, NOW).hold).toBe(
+			'at 72%, below the 98% limit',
+		);
+	});
+
+	test('it is kept past the general limit when its own is higher', () => {
+		expect(
+			decideTrigger(account('x', { weekly: [92, 24], switchAt: 99 }), policy, {}, 0, NOW).hold,
+		).toBe('at 92%, below the 99% limit');
+	});
+
+	test('its own limit holds for every one of its windows', () => {
+		const own = account('x', {
+			fiveHour: [10, 2],
+			weekly: [10, 24],
+			models: { fable: [10, 24] },
+			switchAt: 80,
+		});
+		for (const window of own.usage?.windows ?? []) {
+			expect(windowThreshold(window, settings, own)).toBe(80);
+		}
+		expect(
+			decideTrigger(
+				account('x', { fiveHour: [85, 2], weekly: [10, 24], switchAt: 80 }),
+				settings,
+				{},
+				0,
+				NOW,
+			).trigger,
+		).toBe('proactive');
+	});
+
+	test('other accounts keep the general limits', () => {
+		const other = account('y', { weekly: [10, 24] });
+		const [weekly] = other.usage?.windows ?? [];
+		if (!weekly) throw new Error('no window');
+		expect(windowThreshold(weekly, settings, other)).toBe(98);
+	});
+
+	test('it is no landing spot once past its own limit, and is one below it', () => {
+		const accounts = [
+			account('active', { weekly: [95, 100] }),
+			account('ownLow', { weekly: [60, 2], switchAt: 50 }, 2),
+			account('ownHigh', { weekly: [93, 4], switchAt: 99 }, 3),
+			account('plain', { weekly: [40, 120] }, 4),
+		];
+		const ranked = rankCandidates({
+			trigger: 'proactive',
+			accounts,
+			activeId: 'active',
+			noReturn: undefined,
+			settings: policy,
+			now: NOW,
+		}).map((candidate) => candidate.id);
+		expect(ranked).toEqual(['ownHigh', 'plain']);
+	});
+
+	test('a window over the general limit but under its own is not forgiven, since it was never over', () => {
+		expect(windowsOverThreshold(account('x', { weekly: [92, 24], switchAt: 95 }), policy)).toEqual(
+			[],
+		);
+		expect(windowsOverThreshold(account('x', { weekly: [92, 24] }), policy)).toEqual([
+			{ key: 'seven_day', resetsAt: inHours(24) },
+		]);
+	});
+
+	test('the account left is not returned to while it is still past its own limit', () => {
+		const memory: SwitchMemory = {
+			lastSwitchFrom: 'left',
+			lastSwitchTo: 'active',
+			leftHeadroom: 20,
+		};
+		const left = (switchAt?: number): AccountState[] => [
+			unread('active'),
+			account('left', { weekly: [70, 24], ...(switchAt ? { switchAt } : {}) }, 2),
+		];
+		expect(noReturnAccount('proactive', memory, left(), 'active', true, policy)).toBeUndefined();
+		expect(noReturnAccount('proactive', memory, left(60), 'active', true, policy)).toBe('left');
 	});
 });

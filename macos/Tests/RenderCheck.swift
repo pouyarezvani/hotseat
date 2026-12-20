@@ -99,8 +99,8 @@ let pages: [(String, (PanelModel) -> Void, Bool)] = [
 		model.openPicker = "autoThresholdPercent"
 	}, true),
 	("account-limit", { model in
-		model.page = .settings
-		model.openPicker = "switchAt|claude|a"
+		model.expanded = "claude|b"
+		model.openPicker = "switchAt|claude|b"
 	}, true),
 	("history", { model in
 		model.page = .history
@@ -138,7 +138,7 @@ check(
 	(heights["picker"] ?? 0) > (heights["settings"] ?? 0), "\(heights)")
 check(
 	"an account's own limit opens its choices under it too",
-	(heights["account-limit"] ?? 0) > (heights["settings"] ?? 0), "\(heights)")
+	(heights["account-limit"] ?? 0) > (heights["options"] ?? 0), "\(heights)")
 check(
 	"a newer release shows above the accounts, and the settings say what is installed",
 	(heights["update"] ?? 0) > (heights["accounts"] ?? 0) && (heights["update-settings"] ?? 0) > 0, "\(heights)")

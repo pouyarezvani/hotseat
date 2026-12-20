@@ -415,6 +415,8 @@ struct ChoiceChip: View {
 /// the choices underneath when clicked and closes again once one is picked.
 struct PickerRow<Choices: View>: View {
 	let title: String
+	/// Drawn before the title, which lines the row up with a card's actions.
+	var symbol: String? = nil
 	let value: String
 	let isOpen: Bool
 	let tip: String
@@ -427,18 +429,24 @@ struct PickerRow<Choices: View>: View {
 		VStack(alignment: .leading, spacing: 0) {
 			Button(action: toggle) {
 				HStack(spacing: 6) {
-					Text(title).font(.system(size: 12)).foregroundStyle(theme.text)
-						.lineLimit(1).truncationMode(.middle)
+					if let symbol {
+						Image(systemName: symbol).font(.system(size: 11, weight: .medium))
+							.foregroundStyle(theme.text).frame(width: 14)
+							.accessibilityHidden(true)
+					}
+					Text(title).font(.system(size: 12, weight: symbol == nil ? .regular : .medium))
+						.foregroundStyle(theme.text)
+						.lineLimit(1)
 					Spacer(minLength: 8)
 					Text(value).font(.system(size: 11, weight: .medium)).monospacedDigit()
 						.foregroundStyle(theme.text)
 					Image(systemName: isOpen ? "chevron.up" : "chevron.down")
 						.font(.system(size: 9, weight: .semibold)).foregroundStyle(theme.faint)
 				}
-				.padding(.horizontal, 10)
-				.frame(minHeight: 30)
+				.padding(.horizontal, symbol == nil ? 10 : 8)
+				.frame(minHeight: symbol == nil ? 30 : 28)
 				.background(
-					hovering || isOpen ? theme.cardHover : .clear,
+					hovering || isOpen ? (symbol == nil ? theme.cardHover : theme.rowHover) : .clear,
 					in: RoundedRectangle(cornerRadius: 8, style: .continuous)
 				)
 				.contentShape(Rectangle())
@@ -448,7 +456,9 @@ struct PickerRow<Choices: View>: View {
 			.help(tip)
 			.accessibilityValue(value)
 			if isOpen {
-				Flow { choices }.padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 6)
+				Flow { choices }
+					.padding(.leading, symbol == nil ? 10 : 28).padding(.trailing, 10)
+					.padding(.top, 8).padding(.bottom, 6)
 			}
 		}
 	}
@@ -572,6 +582,7 @@ struct AccountCard: View {
 					Text("OFF").badge(theme.faint, on: theme.chip)
 				}
 				Button {
+					model.openPicker = nil
 					model.expanded = isOpen ? nil : token
 				} label: {
 					Image(systemName: "ellipsis")
@@ -695,6 +706,7 @@ struct AccountCard: View {
 					tip: "Make this the account \(providerTitle) uses from now on. \(pickup)"
 				) { actions.switchTo(providerId, account) }
 			}
+			switchLimit
 			ActionButton(
 				title: account.disabled ? "Enable" : "Disable", kind: .quiet,
 				symbol: account.disabled ? "play" : "pause",
@@ -716,6 +728,34 @@ struct AccountCard: View {
 		}
 		.padding(.horizontal, 6)
 		.padding(.bottom, 8)
+	}
+
+	/// The choices giving this account a limit of its own, or none.
+	private var switchLimit: some View {
+		let key = "switchAt|\(token)"
+		let current = account.switchAt.map { Int($0) }
+		let choose: (String, String) -> Void = { _, value in
+			model.openPicker = nil
+			actions.setSwitchAt(providerId, account, value == "0" ? nil : value)
+		}
+		return PickerRow(
+			title: "Switch away at", symbol: "gauge.with.dots.needle.67percent",
+			value: current.map { "\($0)%" } ?? "Same as Settings",
+			isOpen: model.openPicker == key,
+			tip: "How full any of this account\u{2019}s limits can get before hotseat switches away from it. \u{201C}Same as Settings\u{201D} uses the limits under Switching in Settings. Click to choose.",
+			toggle: { model.openPicker = model.openPicker == key ? nil : key }
+		) {
+			ChoiceChip(
+				title: "Same", key: key, value: "0", chosen: current == nil,
+				tip: "This account uses the limits under Switching in Settings, with no limit of its own.",
+				set: choose)
+			ForEach(SettingsChoices.accountLimitChoices, id: \.self) { value in
+				ChoiceChip(
+					title: "\(value)%", key: key, value: String(value), chosen: current == value,
+					tip: "Switch away from this account once any of its limits is \(value)% used, whatever Settings says.",
+					set: choose)
+			}
+		}
 	}
 
 	/// Each limit's last week as a small line, for the limits that have one.
@@ -748,9 +788,6 @@ struct AccountCard: View {
 			// A plan the service wrote out in full keeps its own capitals.
 			let name = plan.contains(where: \.isUppercase) ? plan : plan.capitalized
 			parts.append(name.lowercased().hasSuffix("plan") ? name : "\(name) plan")
-		}
-		if let switchAt = account.switchAt {
-			parts.append("Switches at \(Int(switchAt))%")
 		}
 		if let fetched = account.usage?.fetchedAt {
 			parts.append("Last good reading \(Countdown.shortStamp(fetched))")
@@ -1113,7 +1150,7 @@ struct SettingsPage: View {
 
 			group(
 				"Switching",
-				tip: "hotseat switches for you, always. When a limit on the account in use fills up, it moves to the account that resets soonest and still has something left. These settings decide when that happens and which limits count."
+				tip: "hotseat switches for you, always. When a limit on the account in use fills up, it moves to the account that resets soonest and still has something left. These settings decide when that happens and which limits count. One account can have a limit of its own, set from the \u{22EF} options on its card."
 			) {
 				PickerRow(
 					title: "Switch once a limit reaches", value: "\(Int(settings.autoThresholdPercent))%",
@@ -1155,26 +1192,6 @@ struct SettingsPage: View {
 							title: name, key: "autoModelLimits", value: next.joined(separator: ","), chosen: isOn,
 							tip: "Count \(name)\u{2019}s own weekly limit. If \(name) is at its limit, hotseat switches even when the 5-hour and weekly limits still have room. Choose this if you use \(name).",
 							set: set)
-					}
-				}
-			}
-
-			let owners = shown.filter { !$0.state.accounts.isEmpty }
-			if !owners.isEmpty {
-				group(
-					"Switching per account",
-					tip: "Give one account a limit of its own. hotseat switches away from that account once any of its limits reaches it, in place of the limits above. Every other account keeps the limits above."
-				) {
-					ForEach(owners, id: \.id) { entry in
-						if owners.count > 1 {
-							Text(entry.title)
-								.font(.system(size: 11, weight: .medium)).foregroundStyle(theme.faint)
-								.padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 2)
-								.accessibilityAddTraits(.isHeader)
-						}
-						ForEach(entry.state.accounts, id: \.id) { account in
-							accountLimit(entry.id, service: entry.title, account: account)
-						}
 					}
 				}
 			}
@@ -1268,34 +1285,6 @@ struct SettingsPage: View {
 					title: "\(value)%", key: key, value: String(value), chosen: Int(current) == value,
 					tip: "Switch once this window is \(value)% used, whatever the general limit says. The other windows keep theirs.",
 					set: pick)
-			}
-		}
-	}
-
-	/// The choices giving one account a limit of its own, or none.
-	private func accountLimit(_ providerId: String, service: String, account: Account) -> some View {
-		let key = "switchAt|\(providerId)|\(account.id)"
-		let current = account.switchAt.map { Int($0) }
-		let name = account.displayName
-		let choose: (String, String) -> Void = { _, value in
-			model.openPicker = nil
-			actions.setSwitchAt(providerId, account, value == "0" ? nil : value)
-		}
-		return PickerRow(
-			title: name, value: current.map { "\($0)%" } ?? "Same",
-			isOpen: model.openPicker == key,
-			tip: "When \(service) switches away from \(name). \u{201C}Same\u{201D} uses the limits above. Click to choose.",
-			toggle: { togglePicker(key) }
-		) {
-			ChoiceChip(
-				title: "Same", key: key, value: "0", chosen: current == nil,
-				tip: "\(name) follows the limits above, with no limit of its own.",
-				set: choose)
-			ForEach(SettingsChoices.accountLimitChoices, id: \.self) { value in
-				ChoiceChip(
-					title: "\(value)%", key: key, value: String(value), chosen: current == value,
-					tip: "Switch away from \(name) once any of its limits is \(value)% used, whatever the limits above say.",
-					set: choose)
 			}
 		}
 	}

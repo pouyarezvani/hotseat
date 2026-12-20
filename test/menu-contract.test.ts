@@ -134,6 +134,15 @@ describe('the menu only asks for commands the CLI has', () => {
 		);
 	});
 
+	test("an account's own limit is set from its card, and nowhere else", () => {
+		const card = panel.slice(
+			panel.indexOf('struct AccountCard: View'),
+			panel.indexOf('struct ResetRow: View'),
+		);
+		expect(card).toContain('actions.setSwitchAt(providerId, account');
+		expect(panel.split('actions.setSwitchAt(').length - 1).toBe(1);
+	});
+
 	test('every service the menu names is a real service', () => {
 		const named = [...model.matchAll(/providerOrder = \[([^\]]+)\]/g)]
 			.flatMap((match) => (match[1] ?? '').split(','))

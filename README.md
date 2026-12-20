@@ -376,8 +376,8 @@ An export contains live logins. Keep it private and delete it when done.
 Values are bounded, because a bad one breaks something concrete.
 
 One account can also have a limit of its own, which replaces every limit above
-for that account: `hotseat switch-at claude work 70`, or **Switching per
-account** in the menu bar's settings. It is kept in `accounts.json` as
+for that account: `hotseat switch-at claude work 70`, or **Switch away at** in
+the account's ⋯ options in the menu bar. It is kept in `accounts.json` as
 `switchAt`, 50 to 99.
 
 ## How it works

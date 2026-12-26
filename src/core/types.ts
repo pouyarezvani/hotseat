@@ -274,6 +274,8 @@ export interface AccountState extends Omit<AccountRecord, 'login'> {
 
 export interface ProviderState {
 	activeAccountId?: string;
+	/** The account that was in use until its sign-in ended, when no login of its own can go back in. */
+	endedAccountId?: string;
 	accounts: AccountState[];
 }
 

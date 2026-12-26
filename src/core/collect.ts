@@ -263,8 +263,12 @@ function unconfirmedOf(snapshot: UsageSnapshot): UsageSnapshot {
 }
 
 /** An account's numbers, with what the board says of the login in use in place of what a read said. */
-function noted(snapshot: UsageSnapshot, note: string): UsageSnapshot {
-	return { ...withoutOutcome(snapshot), error: note, errorKind: 'other' };
+function noted(
+	snapshot: UsageSnapshot,
+	note: string,
+	errorKind: UsageSnapshot['errorKind'] = 'other',
+): UsageSnapshot {
+	return { ...withoutOutcome(snapshot), error: note, errorKind };
 }
 
 /** Whether a message is the board's own word on the login in use, rather than what a read said. */
@@ -482,7 +486,7 @@ export async function freshUsage(
 		usage = shownNewer ? asOfNow(shown) : withForecastsFrom(view, shown);
 	}
 	// What is said of the login in use is the board's to say.
-	return isBoardNote(shown.error) ? noted(usage, shown.error) : usage;
+	return isBoardNote(shown.error) ? noted(usage, shown.error, shown.errorKind) : usage;
 }
 
 /**
@@ -969,8 +973,11 @@ export async function collectState(
 	const marks = new Map<string, number>();
 	const holds = new Map<string, number>();
 	const unconfirmed = new Set<string>();
-	/** What the board says of an account whose login was cleared or signed out of. */
-	const signedOut = new Map<string, string>();
+	/**
+	 * What the board says of an account whose login was cleared or signed out
+	 * of. It counts as an auth failure once the saved login cannot be used either.
+	 */
+	const signedOut = new Map<string, { note: string; errorKind: 'auth' | 'other' }>();
 	const fetchedAt = new Date(now).toISOString();
 	const providerSet = options.providers ?? PROVIDERS;
 	const providers = {} as Record<ProviderId, ProviderState>;
@@ -986,6 +993,7 @@ export async function collectState(
 		const provider = providerSet[id];
 		const records = accountsFor(registry, id);
 		let installed: Credential | null = null;
+		let endedAccountId: string | undefined;
 		let unreadable = false;
 		try {
 			installed = await provider.readAgentCredential();
@@ -1000,16 +1008,28 @@ export async function collectState(
 			const owner = ownerOfCleared(provider, records, installed, registry.active[id]);
 			const canReplace = out.ended && owner !== undefined;
 			const waking = canReplace && !(await awake());
-			const back =
-				canReplace && !waking
-					? await replaceEnded(provider, owner, installed, now).catch(() => null)
-					: null;
+			let back: Credential | null = null;
+			let over = false;
+			if (canReplace && !waking) {
+				try {
+					back = await replaceEnded(provider, owner, installed, now);
+					over = back === null;
+				} catch (error) {
+					over = classify(error) === 'auth';
+				}
+			}
 			if (back && !provider.signedOut?.(back)) {
 				installed = back;
 			} else {
 				installed = null;
+				if (over) endedAccountId = owner?.id;
 				const noteFor = owner ?? records.find((record) => record.id === registry.active[id]);
-				if (noteFor) signedOut.set(noteFor.id, signedOutNote(provider, out, waking));
+				if (noteFor) {
+					signedOut.set(noteFor.id, {
+						note: signedOutNote(provider, out, waking),
+						errorKind: over ? 'auth' : 'other',
+					});
+				}
 			}
 		}
 		let liveAwaitsRenewal: string | undefined;
@@ -1253,8 +1273,11 @@ export async function collectState(
 		);
 
 		for (const account of accounts) {
-			const note = signedOut.get(account.id);
-			if (note) account.usage = noted(account.usage ?? { fetchedAt, windows: [] }, note);
+			const out = signedOut.get(account.id);
+			if (out) {
+				const usage = account.usage ?? { fetchedAt, windows: [] };
+				account.usage = noted(usage, out.note, out.errorKind);
+			}
 		}
 		const active = live
 			? accounts.find((account) => account.email.toLowerCase() === live?.email.toLowerCase())
@@ -1289,7 +1312,11 @@ export async function collectState(
 					windows: account.usage.windows.map((window) => resetBy(window, now)),
 				};
 		}
-		providers[id] = { accounts, ...(active ? { activeAccountId: active.id } : {}) };
+		providers[id] = {
+			accounts,
+			...(active ? { activeAccountId: active.id } : {}),
+			...(endedAccountId ? { endedAccountId } : {}),
+		};
 		for (const account of accounts) shownAccounts.set(account.id, { provider: id, state: account });
 	}
 
@@ -1359,8 +1386,9 @@ export async function collectState(
 			const stored = latest.entries[id];
 			if (!stored) continue;
 			const usage = presented(stored, now, holdOf(id, stored));
-			const note = unconfirmed.has(id) ? UNCONFIRMED : signedOut.get(id);
-			account.state.usage = note ? noted(usage, note) : usage;
+			const out = signedOut.get(id);
+			if (unconfirmed.has(id)) account.state.usage = noted(usage, UNCONFIRMED);
+			else account.state.usage = out ? noted(usage, out.note, out.errorKind) : usage;
 		}
 		rowsFrom = usesNow;
 		latest.identities = { ...latest.identities, ...cache.identities };

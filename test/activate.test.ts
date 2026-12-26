@@ -15,7 +15,7 @@ import {
 import { renewSaved } from '../src/core/renew.ts';
 import { prepareSession, sessionDir } from '../src/core/session.ts';
 import { loadSettings, setSetting } from '../src/core/settings.ts';
-import { activate } from '../src/core/switch.ts';
+import { activate, nextAvailable, pickBest } from '../src/core/switch.ts';
 import { holdSwitch } from '../src/core/switch-lock.ts';
 import type { AccountRecord, UsageSnapshot } from '../src/core/types.ts';
 import { dropCredential, loadCredential, storeCredential } from '../src/core/vault.ts';
@@ -772,6 +772,77 @@ describe('switching automatically', () => {
 				outcomes.push(report?.outcome ?? '');
 			}
 			expect(outcomes).toEqual(['holding', 'holding', 'holding']);
+		});
+	});
+});
+
+describe('when the sign-in of the account in use has ended', () => {
+	/** A was in use: Claude Code cleared its login at the time limit, and the saved copy is past it too. */
+	async function ended(): Promise<Awaited<ReturnType<typeof world>>> {
+		const base = await world();
+		const { claude } = base.providers;
+		claude.readings.set('A', () => reading(20, 2));
+		await collectState({ providers: base.providers, now: T - 3_600_000 });
+		await storeCredential(base.a, { ...cred('A', 0, T - 1), account: 'acct-a', ends: T - 1 });
+		claude.refreshFailures.set(
+			'A',
+			new ServiceError('token refresh failed with 400: invalid_grant', 400),
+		);
+		claude.installed = { token: '', account: 'acct-a', ended: 'time_limit' };
+		return base;
+	}
+
+	test('the automatic pass moves to an account that still works', async () => {
+		await withHome(async () => {
+			const { providers, b } = await ended();
+			const reports = await tick({ providers, now: T });
+			expect(reports[0]).toMatchObject({
+				provider: 'claude',
+				outcome: 'switched',
+				trigger: 'failover',
+				to: 'b@example.com',
+			});
+			expect(tokenOf(providers.claude.installed ?? {})).toBe('B');
+			expect((await loadRegistry()).active.claude).toBe(b.id);
+			expect((await readHistory())[0]).toMatchObject({
+				from: 'a@example.com',
+				to: 'b@example.com',
+				reason: 'auto',
+			});
+		});
+	});
+
+	test('Switch now goes to an account that still works, though the ended one resets sooner', async () => {
+		await withHome(async () => {
+			const { providers, b } = await ended();
+			const state = await collectState({ providers, now: T });
+			expect(pickBest(state.providers.claude, [], T)?.id).toBe(b.id);
+			expect(nextAvailable(state.providers.claude)?.id).toBe(b.id);
+		});
+	});
+
+	test('the automatic pass waits while the saved login could not be tried', async () => {
+		await withHome(async () => {
+			const { providers, a } = await ended();
+			await storeCredential(a, {
+				...cred('A', 0, T - 1),
+				account: 'acct-a',
+				ends: T + 30 * 86_400_000,
+			});
+			providers.claude.refreshFailures.set('A', new Error('fetch failed'));
+			const reports = await tick({ providers, now: T });
+			expect(reports[0]).toMatchObject({ provider: 'claude', outcome: 'holding' });
+			expect(providers.claude.calls.write).toBe(0);
+		});
+	});
+
+	test('someone who signed out themselves stays signed out', async () => {
+		await withHome(async () => {
+			const { providers } = await ended();
+			providers.claude.installed = {};
+			const reports = await tick({ providers, now: T });
+			expect(reports[0]).toMatchObject({ provider: 'claude', outcome: 'holding' });
+			expect(providers.claude.calls.write).toBe(0);
 		});
 	});
 });

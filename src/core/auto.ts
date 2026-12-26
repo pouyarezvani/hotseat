@@ -16,6 +16,7 @@ import {
 	rankCandidates,
 	type SwitchMemory,
 	type Trigger,
+	type Verdict,
 	weeklyResetAt,
 	windowsOverThreshold,
 } from './policy.ts';
@@ -114,6 +115,12 @@ export interface Decision {
 	chosenResetAt?: number;
 }
 
+/** The account a switch would leave: the one in use, or the one that was until its sign-in ended. */
+function accountToLeave(state: ProviderState): AccountState | undefined {
+	const id = state.activeAccountId ?? state.endedAccountId;
+	return state.accounts.find((account) => account.id === id);
+}
+
 /** One provider's decision, from a state fixture and a memory. Pure. */
 export function decide(
 	providerState: ProviderState,
@@ -122,12 +129,13 @@ export function decide(
 	unhealthyTicks: number,
 	now: number,
 ): Decision {
-	const active = providerState.accounts.find(
-		(account) => account.id === providerState.activeAccountId,
-	);
+	const active = accountToLeave(providerState);
 	if (!active) return { hold: 'no account is currently in use', targets: [] };
 
-	const verdict = decideTrigger(active, policy, memory, unhealthyTicks, now);
+	const verdict: Verdict =
+		active.id === providerState.activeAccountId
+			? decideTrigger(active, policy, memory, unhealthyTicks, now)
+			: { trigger: 'failover' };
 	if (verdict.hold !== undefined || verdict.trigger === undefined) {
 		const hold = verdict.hold ?? 'nothing to do';
 		return verdict.belowLimits
@@ -321,9 +329,7 @@ export async function tick(
 		if (providerState.accounts.length < 2) continue;
 
 		const memory = auto.memory[providerId] ?? {};
-		const active = providerState.accounts.find(
-			(account) => account.id === providerState.activeAccountId,
-		);
+		const active = accountToLeave(providerState);
 		// Reads that failed in a row on the account in use, counted by the
 		// collector per attempt, so a cached failure seen twice counts once.
 		const unhealthy = active?.usage?.failedReads ?? 0;
@@ -416,6 +422,7 @@ export async function tick(
 				continue;
 			}
 			const result = landed;
+			const from = result.from ?? active?.email;
 			const leftHeadroom = active ? headroom(active, policy.modelLimits) : undefined;
 			const leftRecovery = active
 				? bindingRecoveryAt(active, policy.modelLimits, now)
@@ -432,7 +439,7 @@ export async function tick(
 			await recordSwitch({
 				at: new Date(now).toISOString(),
 				provider: providerId,
-				...(result.from ? { from: result.from } : {}),
+				...(from ? { from } : {}),
 				to: result.to,
 				reason: 'auto',
 				...(leftHeadroom !== undefined ? { leftAtPercent: Math.round(100 - leftHeadroom) } : {}),
